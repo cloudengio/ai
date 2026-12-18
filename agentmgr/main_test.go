@@ -1,0 +1,371 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cloudeng.io/cmdutil/subcmd"
+)
+
+func TestCLIWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "perms.yaml")
+	targetPath := filepath.Join(dir, "settings.json")
+
+	spec := `
+deny:
+  - name: no-push
+    match: '^git\s+push\b'
+allow:
+  - name: git-status
+    match: '^git\s+status$'
+    permissions:
+      - read_glob('/repo/**')
+`
+	if err := os.WriteFile(yamlPath, []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	cli := buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+
+	// 1. Analyze against missing file -> drift.
+	err := cli.DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--local-only", "--local-target", targetPath, yamlPath)
+	if !errors.Is(err, errDrift) {
+		t.Fatalf("expected errDrift, got %v (stderr: %s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "in yaml, missing from agent config:") || !strings.Contains(stdout.String(), "Bash(git status)") {
+		t.Errorf("expected missing-from-agent rule in analyze output, got:\n%s", stdout.String())
+	}
+
+	// 2. Replace to create the file.
+	stdout.Reset()
+	stderr.Reset()
+	if err := cli.DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "replace", "--no-builtin-rules", "--local-only", "--local-target", targetPath, yamlPath); err != nil {
+		t.Fatalf("replace failed: %v (stderr: %s)", err, stderr.String())
+	}
+
+	// 3. Analyze again -> in sync.
+	stdout.Reset()
+	stderr.Reset()
+	if err := cli.DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--local-only", "--local-target", targetPath, yamlPath); err != nil {
+		t.Fatalf("analyze expected in sync, got: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "permissions are in sync") {
+		t.Errorf("expected in-sync message, got: %q", stdout.String())
+	}
+
+	// 4. agy dry-run merge.
+	agyTarget := filepath.Join(dir, "agy.json")
+	if err := os.WriteFile(agyTarget, []byte(`{"sandbox":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := cli.DispatchWithArgs(t.Context(), "agentmgr",
+		"agy", "permissions", "merge", "--no-builtin-rules", "--dry-run", "--local-only", "--local-target", agyTarget, yamlPath); err != nil {
+		t.Fatalf("agy merge failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `"command(git status)"`) || !strings.Contains(stdout.String(), `"sandbox"`) {
+		t.Errorf("unexpected agy dry-run output:\n%s", stdout.String())
+	}
+}
+
+func TestCLIShow(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	localPath := filepath.Join(dir, "local.json")
+
+	if err := os.WriteFile(globalPath, []byte(`{"permissions":{"allow":["Bash(git status)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localPath, []byte(`{"permissions":{"allow":["Bash(go test *)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	claudeJSON := filepath.Join(dir, "claude.json")
+
+	// Installed: both global and local.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--installed", "--global-target", globalPath, "--local-target", localPath, "--claude-json", claudeJSON); err != nil {
+		t.Fatalf("show --installed failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "[global]") || !strings.Contains(stdout.String(), "[local ]") {
+		t.Errorf("expected both global and local tags in output:\n%s", stdout.String())
+	}
+
+	// Installed: global only.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--installed", "--global-only", "--global-target", globalPath, "--local-target", localPath, "--claude-json", claudeJSON); err != nil {
+		t.Fatalf("show --installed --global-only failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "[global]") || strings.Contains(stdout.String(), "[local") {
+		t.Errorf("expected only global in output:\n%s", stdout.String())
+	}
+
+	// Installed: local only (JSON).
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--installed", "--local-only", "--format", "json", "--global-target", globalPath, "--local-target", localPath); err != nil {
+		t.Fatalf("show --installed --local-only failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), `"global"`) || !strings.Contains(stdout.String(), `"local"`) {
+		t.Errorf("expected only local in json output:\n%s", stdout.String())
+	}
+
+	// Mutually exclusive flags.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--installed", "--global-only", "--local-only"); err == nil {
+		t.Fatal("expected error when both --global-only and --local-only are set")
+	}
+}
+
+func TestCLIShowYAML(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "perms.yaml")
+	if err := os.WriteFile(yamlPath, []byte("allow:\n  - match: '^git\\s+status$'\ndeny:\n  - match: '^git\\s+push\\b'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--no-builtin-rules", yamlPath); err != nil {
+		t.Fatalf("show yaml failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Bash(git status)") || !strings.Contains(stdout.String(), "Bash(git push *)") {
+		t.Errorf("expected translated claude rules in show output:\n%s", stdout.String())
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"agy", "permissions", "show", "--no-builtin-rules", "--format", "json", yamlPath); err != nil {
+		t.Fatalf("agy show yaml json failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `"command(git status)"`) {
+		t.Errorf("expected translated agy json in show output:\n%s", stdout.String())
+	}
+}
+
+func TestCLIAnalyzeEmptyYAMLAndRepoRoot(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	emptyYAML := filepath.Join(sub, "claude.yml")
+	if err := os.WriteFile(emptyYAML, []byte("# empty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	// Empty YAML vs missing explicit target should not claim "permissions are in sync".
+	missingTarget := filepath.Join(sub, "missing.json")
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--local-only", "--local-target", missingTarget, emptyYAML); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(stdout.String(), "permissions are in sync") {
+		t.Errorf("should not claim in sync for missing target, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "(not found)") {
+		t.Errorf("expected (not found) in output, got:\n%s", stdout.String())
+	}
+
+	// Empty YAML from a subdirectory should find .claude/settings.local.json at repo root.
+	claudeDir := filepath.Join(root, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.local.json"),
+		[]byte(`{"permissions":{"allow":["Bash(git status)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	missingGlobal := filepath.Join(root, "missing-global.json")
+	claudeJSON := filepath.Join(root, "missing-claude.json")
+	err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--global-target", missingGlobal, "--claude-json", claudeJSON, emptyYAML)
+	if !errors.Is(err, errDrift) {
+		t.Fatalf("expected errDrift, got %v (stdout: %s)", err, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "in agent config, missing from yaml:") || !strings.Contains(stdout.String(), "[local ] Bash(git status)") {
+		t.Errorf("expected agent-only local rule in output, got:\n%s", stdout.String())
+	}
+}
+
+func TestCLIBothGlobalAndLocal(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	localPath := filepath.Join(dir, "local.json")
+	yamlPath := filepath.Join(dir, "perms.yaml")
+
+	if err := os.WriteFile(globalPath, []byte(`{"permissions":{"allow":["Bash(git status)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localPath, []byte(`{"permissions":{"allow":["Bash(ls *)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(yamlPath, []byte("allow:\n  - match: '^git\\s+status$'\n  - match: '^go\\s+test(\\s+.*)?$'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	// Analyze sees git status in global, ls * in local, and go test * missing.
+	claudeJSON := filepath.Join(dir, "missing-claude.json")
+	err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--verbose", "--global-target", globalPath, "--local-target", localPath, "--claude-json", claudeJSON, yamlPath)
+	if !errors.Is(err, errDrift) {
+		t.Fatalf("expected errDrift, got %v", err)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"in agent config, missing from yaml:",
+		"[local ] Bash(ls *)",
+		"in yaml, missing from agent config:",
+		"Bash(go test *)",
+		"in both:",
+		"[global] Bash(git status)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in analyze output:\n%s", want, out)
+		}
+	}
+
+	// Merge avoids duplicating global Bash(git status) into local.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "merge", "--no-builtin-rules", "--dry-run", "--global-target", globalPath, "--local-target", localPath, yamlPath); err != nil {
+		t.Fatalf("merge failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), "Bash(git status)") {
+		t.Errorf("expected global rule not to be duplicated in local:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Bash(go test *)") || !strings.Contains(stdout.String(), "Bash(ls *)") {
+		t.Errorf("expected merged local rules in output:\n%s", stdout.String())
+	}
+}
+
+func TestCLIVarList(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "perms.yaml")
+	targetPath := filepath.Join(dir, "settings.json")
+
+	if err := os.WriteFile(yamlPath, []byte("allow:\n  - match: '^git\\s+status$'\n    permissions:\n      - read_glob(${DIRS})\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	cli := buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	if err := cli.DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "replace", "--no-builtin-rules", "--dry-run", "--local-only", "--local-target", targetPath,
+		"--var-list", "DIRS=/one/**,/two/**", yamlPath); err != nil {
+		t.Fatalf("replace with --var-list failed: %v", err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, `"Read(//one/**)"`) || !strings.Contains(out, `"Read(//two/**)"`) {
+		t.Errorf("expected expanded list rules in output:\n%s", out)
+	}
+}
+
+func TestCLIClaudeTrustedWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "perms.yaml")
+	localPath := filepath.Join(dir, "settings.local.json")
+	globalPath := filepath.Join(dir, "settings.json")
+	claudeJSON := filepath.Join(dir, "claude.json")
+
+	if err := os.WriteFile(yamlPath, []byte("allow:\n  - match: '^git\\s+status$'\n    permissions:\n      - trusted_workspace('/repo/one/**')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "merge", "--no-builtin-rules", "--global-target", globalPath, "--local-target", localPath, "--claude-json", claudeJSON, yamlPath); err != nil {
+		t.Fatalf("merge failed: %v", err)
+	}
+	raw, err := os.ReadFile(claudeJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"/repo/one"`) || !strings.Contains(string(raw), `"hasTrustDialogAccepted": true`) {
+		t.Errorf("expected hasTrustDialogAccepted in ~/.claude.json, got:\n%s", string(raw))
+	}
+
+	// Analyze should now report in sync.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "analyze", "--no-builtin-rules", "--global-target", globalPath, "--local-target", localPath, "--claude-json", claudeJSON, yamlPath); err != nil {
+		t.Fatalf("analyze expected in sync, got: %v\n%s", err, stdout.String())
+	}
+}
+
+func TestCLIBuiltinRules(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "extra.yaml")
+	if err := os.WriteFile(yamlPath, []byte("allow:\n  - match: '^git\\b'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	// Default includes builtin.yaml + extra.yaml.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", yamlPath); err != nil {
+		t.Fatalf("show failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Bash(rm -rf *)") || !strings.Contains(stdout.String(), "Bash(git *)") {
+		t.Errorf("expected both builtin and extra rules, got:\n%s", stdout.String())
+	}
+
+	// --no-builtin-rules excludes builtin.yaml.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr",
+		"claude", "permissions", "show", "--no-builtin-rules", yamlPath); err != nil {
+		t.Fatalf("show --no-builtin-rules failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), "Bash(rm -rf *)") || !strings.Contains(stdout.String(), "Bash(git *)") {
+		t.Errorf("expected only extra rules with --no-builtin-rules, got:\n%s", stdout.String())
+	}
+}

@@ -1,0 +1,45 @@
+permissions:
+  git-dirs:
+    - read_glob('${home}/.shellprofiles/**')
+    - write_glob('${home}/.shellprofiles/**')
+    - read_glob('${cos}/**')
+    - write_glob('${cos}/**')
+    - read_glob(${repos}) # unquoted so ${repos} expands as separate args
+    - write_glob(${repos})
+
+deny:
+  # Remote-affecting commands
+  - match: '^git\s+push\b'
+  - match: '^git\s+send-email\b'
+  - match: '^git\s+remote\s+add\b'
+  - match: '^git\s+remote\s+remove\b'
+  - match: '^git\s+remote\s+rm\b'
+  - match: '^git\s+remote\s+rename\b'
+  - match: '^git\s+remote\s+set-url\b'
+  - match: '^git\s+remote\s+prune\b'
+  - match: '^git\s+submodule\s+add\b'
+  - match: '^git\s+submodule\s+deinit\b'
+
+  # Locally destructive commands
+  - match: '^git\s+reset\s+--hard\b'
+  - match: '^git\s+reset\s+--merge\b'
+  - match: '^git\s+clean\b'
+  - match: '^git\s+restore\b'
+  - match: '^git\s+checkout\s+--\b'
+  - match: '^git\s+checkout\s+-f\b'
+  - match: '^git\s+checkout\s+--force\b'
+  - match: '^git\s+branch\s+-d\b'
+  - match: '^git\s+branch\s+-D\b'
+  - match: '^git\s+tag\s+-d\b'
+  - match: '^git\s+stash\s+drop\b'
+  - match: '^git\s+stash\s+clear\b'
+  - match: '^git\s+rebase\b'
+  - match: '^git\s+filter-branch\b'
+  - match: '^git\s+filter-repo\b'
+  - match: '^git\s+worktree\s+remove\b'
+
+allow:
+  - name: git
+    match: '^git\b'
+    permissions:
+      - use('git-dirs')
