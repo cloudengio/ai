@@ -20,6 +20,8 @@ go.work
 go.work.sum
 .*.swp
 
+ai.code-workspace
+
 .gograph/
 .graphifyignore
 graphify-out/

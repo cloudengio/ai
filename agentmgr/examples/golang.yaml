@@ -1,0 +1,33 @@
+deny:
+  # Arbitrary execution, remote installs, and global/build-file mutation
+  - match: '^go\s+run\b'
+  - match: '^go\s+install\b'
+  - match: '^go\s+env\s+-w\b'
+  - match: '^go\s+env\s+-u\b'
+  - match: '^go\s+clean\s+-modcache\b'
+  - match: '^go\s+clean\s+-cache\b'
+  - match: '^go\s+mod\s+edit\b'
+  - match: '^go\s+work\s+edit\b'
+  - match: '^go\s+telemetry\b'
+
+allow:
+  # Safe inspection, build, test, and formatting commands
+  - match: '^go\s+test\b'
+  - match: '^go\s+build\b'
+  - match: '^go\s+vet\b'
+  - match: '^go\s+list\b'
+  - match: '^go\s+doc\b'
+  - match: '^go\s+version\b'
+  - match: '^go\s+env\b'
+  - match: '^go\s+fmt\b'
+  - match: '^go\s+fix\b'
+  - match: '^go\s+mod\s+tidy\b'
+  - match: '^go\s+mod\s+verify\b'
+  - match: '^go\s+mod\s+graph\b'
+  - match: '^go\s+mod\s+why\b'
+  - match: '^go\s+work\s+sync\b'
+  - match: '^go\s+generate\s+\.$'
+  - match: '^go\s+generate\s+\./\.\.\.$'
+  - match: '^go\s+get\b'
+  - match: '^gofmt\b'
+  - match: '^golangci-lint\b'
