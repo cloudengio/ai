@@ -9,27 +9,33 @@ import (
 	"strings"
 )
 
-// AgentPermissions holds translated allow and deny rule strings for an agent.
+// AgentPermissions holds translated allow, ask, and deny rule strings for an agent.
 type AgentPermissions struct {
-	Allow               []string `json:"allow,omitempty"`
-	Deny                []string `json:"deny,omitempty"`
-	TrustedWorkspaces   []string `json:"trustedWorkspaces,omitempty"`
-	UntrustedWorkspaces []string `json:"-"`
+	Allow               []string       `json:"allow,omitempty"`
+	Ask                 []string       `json:"ask,omitempty"`
+	Deny                []string       `json:"deny,omitempty"`
+	TrustedWorkspaces   []string       `json:"trustedWorkspaces,omitempty"`
+	UntrustedWorkspaces []string       `json:"-"`
+	Sandbox             *SandboxConfig `json:"sandbox,omitempty"`
 }
 
-func (p *AgentPermissions) add(deny bool, rule string) {
+func (p *AgentPermissions) add(mode RuleMode, rule string) {
 	if rule == "" {
 		return
 	}
-	if deny {
+	switch mode {
+	case ModeDeny:
 		p.Deny = append(p.Deny, rule)
-		return
+	case ModeAsk:
+		p.Ask = append(p.Ask, rule)
+	default:
+		p.Allow = append(p.Allow, rule)
 	}
-	p.Allow = append(p.Allow, rule)
 }
 
 func (p *AgentPermissions) finalize() {
 	p.Allow = dedupSorted(p.Allow)
+	p.Ask = dedupSorted(p.Ask)
 	p.Deny = dedupSorted(p.Deny)
 	p.TrustedWorkspaces = dedupSorted(p.TrustedWorkspaces)
 	p.UntrustedWorkspaces = dedupSorted(p.UntrustedWorkspaces)

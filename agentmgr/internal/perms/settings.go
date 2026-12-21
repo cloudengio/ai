@@ -218,6 +218,74 @@ func (d *SettingsDoc) SetClaudeProjectTrust(projectPath string, accepted bool) e
 	return nil
 }
 
+// ApplyClaudeSandbox applies sb to top-level root["sandbox"] in Claude settings.
+func (d *SettingsDoc) ApplyClaudeSandbox(sb *SandboxConfig) {
+	if sb == nil || sb.Empty() {
+		return
+	}
+	smap, ok := d.root["sandbox"].(map[string]any)
+	if !ok || smap == nil {
+		smap = map[string]any{}
+	}
+	if sb.FailIfUnavailable != nil {
+		smap["failIfUnavailable"] = *sb.FailIfUnavailable
+	}
+	applyClaudeSandboxFS(smap, sb.Filesystem)
+	if len(sb.Network.AllowedDomains) > 0 {
+		netMap, ok := smap["network"].(map[string]any)
+		if !ok || netMap == nil {
+			netMap = map[string]any{}
+		}
+		netMap["allowedDomains"] = slices.Clone(sb.Network.AllowedDomains)
+		smap["network"] = netMap
+	}
+	if len(smap) > 0 {
+		d.root["sandbox"] = smap
+	}
+}
+
+func applyClaudeSandboxFS(smap map[string]any, fsCfg SandboxFilesystemConfig) {
+	if len(fsCfg.AllowRead) == 0 && len(fsCfg.DenyRead) == 0 && len(fsCfg.AllowWrite) == 0 && len(fsCfg.DenyWrite) == 0 {
+		return
+	}
+	fsMap, ok := smap["filesystem"].(map[string]any)
+	if !ok || fsMap == nil {
+		fsMap = map[string]any{}
+	}
+	if len(fsCfg.AllowRead) > 0 {
+		fsMap["allowRead"] = slices.Clone(fsCfg.AllowRead)
+	}
+	if len(fsCfg.DenyRead) > 0 {
+		fsMap["denyRead"] = slices.Clone(fsCfg.DenyRead)
+	}
+	if len(fsCfg.AllowWrite) > 0 {
+		fsMap["allowWrite"] = slices.Clone(fsCfg.AllowWrite)
+	}
+	if len(fsCfg.DenyWrite) > 0 {
+		fsMap["denyWrite"] = slices.Clone(fsCfg.DenyWrite)
+	}
+	smap["filesystem"] = fsMap
+}
+
+// ApplyAgySandbox applies agy sandbox and execution mode fields to root.
+func (d *SettingsDoc) ApplyAgySandbox(sb *SandboxConfig) {
+	if sb == nil || sb.Empty() {
+		return
+	}
+	if sb.Enabled != nil {
+		d.root["enableTerminalSandbox"] = *sb.Enabled
+	}
+	if sb.ToolPermission != "" {
+		d.root["toolPermission"] = sb.ToolPermission
+	}
+	if sb.AgentMode != "" {
+		d.root["agentMode"] = sb.AgentMode
+	}
+	if sb.AllowNonWorkspaceAccess != nil {
+		d.root["allowNonWorkspaceAccess"] = *sb.AllowNonWorkspaceAccess
+	}
+}
+
 func setOrDeleteSlice(m map[string]any, key string, vals []string) {
 	if len(vals) == 0 {
 		delete(m, key)

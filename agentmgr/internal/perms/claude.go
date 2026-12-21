@@ -28,7 +28,7 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 			})
 			continue
 		}
-		out.add(c.Deny, rule)
+		out.add(c.Mode, rule)
 	}
 
 	for _, f := range ir.Files {
@@ -43,25 +43,66 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 		p := claudeFilePath(f.Pattern)
 		switch f.Op {
 		case "read":
-			out.add(f.Deny, fmt.Sprintf("Read(%s)", p))
+			out.add(f.Mode, fmt.Sprintf("Read(%s)", p))
 		case "write":
-			out.add(f.Deny, fmt.Sprintf("Edit(%s)", p))
+			out.add(f.Mode, fmt.Sprintf("Edit(%s)", p))
 		case "exec":
-			out.add(f.Deny, fmt.Sprintf("Bash(%s)", claudeExecPattern(f.Pattern)))
+			out.add(f.Mode, fmt.Sprintf("Bash(%s)", claudeExecPattern(f.Pattern)))
 		}
 	}
 
-	for _, n := range ir.Nets {
+	diags = append(diags, translateClaudeNets(ir.Nets, out)...)
+	for _, m := range ir.MCP {
+		if strings.Contains(m.Server, "*") {
+			diags = append(diags, Diagnostic{
+				Source: "mcp",
+				Expr:   fmt.Sprintf("%s/%s", m.Server, m.Tool),
+				Reason: "Claude Code does not support wildcards in MCP server names",
+			})
+			continue
+		}
+		out.add(m.Mode, fmt.Sprintf("mcp__%s__%s", m.Server, m.Tool))
+	}
+
+	if ir.WebSearch != nil {
+		out.add(*ir.WebSearch, "WebSearch")
+	}
+	for _, b := range ir.BrowserRules {
+		diags = append(diags, Diagnostic{
+			Source: b.Kind,
+			Expr:   b.Target,
+			Reason: fmt.Sprintf("%s is only supported for agy", b.Kind),
+		})
+	}
+
+	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
+		return nil, err
+	}
+	if !ir.Sandbox.Empty() {
+		sb := ir.Sandbox
+		out.Sandbox = &sb
+	}
+
+	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
+		return nil, err
+	}
+	out.finalize()
+	return out, nil
+}
+
+func translateClaudeNets(nets []NetRule, out *AgentPermissions) []Diagnostic {
+	var diags []Diagnostic
+	for _, n := range nets {
 		switch n.Kind {
 		case "domain":
 			host := strings.TrimPrefix(strings.TrimPrefix(n.Value, "*."), ".")
-			out.add(n.Deny, fmt.Sprintf("WebFetch(domain:%s)", host))
+			out.add(n.Mode, fmt.Sprintf("WebFetch(domain:%s)", host))
 		case "url_prefix":
 			pat := n.Value
 			if !strings.HasSuffix(pat, "*") {
 				pat += "*"
 			}
-			out.add(n.Deny, fmt.Sprintf("WebFetch(%s)", pat))
+			out.add(n.Mode, fmt.Sprintf("WebFetch(%s)", pat))
 		default:
 			diags = append(diags, Diagnostic{
 				Source: "network",
@@ -70,16 +111,7 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 			})
 		}
 	}
-
-	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
-		return nil, err
-	}
-
-	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
-		return nil, err
-	}
-	out.finalize()
-	return out, nil
+	return diags
 }
 
 func claudeFilePath(p string) string {

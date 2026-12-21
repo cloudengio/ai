@@ -48,16 +48,25 @@ func (d Diagnostic) String() string {
 	return fmt.Sprintf("%s: %s", d.Source, d.Reason)
 }
 
-// CommandRule represents a command allow or deny rule.
+// RuleMode identifies whether a rule belongs to allow, ask, or deny.
+type RuleMode int
+
+const (
+	ModeAllow RuleMode = iota
+	ModeAsk
+	ModeDeny
+)
+
+// CommandRule represents a command allow, ask, or deny rule.
 type CommandRule struct {
-	Deny  bool
+	Mode  RuleMode
 	Name  string
 	Match permissions.ActionMatch
 }
 
 // FileRule represents a file read, write, or exec rule.
 type FileRule struct {
-	Deny    bool
+	Mode    RuleMode
 	Op      string // "read", "write", "exec"
 	Pattern string
 	IsRegex bool
@@ -65,7 +74,7 @@ type FileRule struct {
 
 // NetRule represents a network ACL or connection rule.
 type NetRule struct {
-	Deny  bool
+	Mode  RuleMode
 	Kind  string // "domain", "domain_all", "url_prefix", "url_regex", "url_all", "ip", "port", "net_connect"
 	Value string
 }
@@ -76,47 +85,133 @@ type TrustedRule struct {
 	Path string
 }
 
+// MCPRule represents an MCP server/tool allow, ask, or deny rule.
+type MCPRule struct {
+	Mode   RuleMode
+	Server string
+	Tool   string
+}
+
+// BrowserRule represents an agy execute_url or download_url rule.
+type BrowserRule struct {
+	Mode   RuleMode
+	Kind   string // "execute_url" or "download_url"
+	Target string
+}
+
 // IR is the agent-neutral intermediate representation extracted from a
 // validated permissions.Config.
 type IR struct {
-	Commands    []CommandRule
-	Files       []FileRule
-	Nets        []NetRule
-	Trusted     []TrustedRule
-	Diagnostics []Diagnostic
+	Commands     []CommandRule
+	Files        []FileRule
+	Nets         []NetRule
+	Trusted      []TrustedRule
+	MCP          []MCPRule
+	WebSearch    *RuleMode
+	BrowserRules []BrowserRule
+	Sandbox      SandboxConfig
+	Diagnostics  []Diagnostic
 }
 
-// ExtractIR flattens a validated permissions.Config into an IR.
-func ExtractIR(cfg *permissions.Config) (*IR, error) {
+// ExtractIR flattens a validated Config into an IR.
+func ExtractIR(cfg *Config) (*IR, error) {
 	ir := &IR{}
 	for _, d := range cfg.Deny {
 		ir.Commands = append(ir.Commands, CommandRule{
-			Deny:  true,
+			Mode:  ModeDeny,
 			Name:  d.NameOrMatch(),
 			Match: d.Match,
 		})
 	}
 
-	applied := collectAppliedSets(cfg)
-	for _, a := range cfg.Allow {
+	applied := collectAppliedSets(&cfg.Config)
+	if err := ir.extractActionList(&cfg.Config, cfg.Ask, ModeAsk, nil); err != nil {
+		return nil, err
+	}
+	if err := ir.extractActionList(&cfg.Config, cfg.Allow, ModeAllow, applied); err != nil {
+		return nil, err
+	}
+	if err := ir.extractMCPConfig(cfg.MCP); err != nil {
+		return nil, err
+	}
+	ir.extractWebConfig(cfg.Web)
+	ir.Sandbox = cfg.Sandbox
+	return ir, nil
+}
+
+func (ir *IR) extractWebConfig(cfg WebConfig) {
+	switch cfg.Search {
+	case "allow":
+		m := ModeAllow
+		ir.WebSearch = &m
+	case "ask":
+		m := ModeAsk
+		ir.WebSearch = &m
+	case "deny":
+		m := ModeDeny
+		ir.WebSearch = &m
+	}
+	for _, entry := range []struct {
+		kind string
+		acl  WebACLConfig
+	}{
+		{"execute_url", cfg.ExecuteURL},
+		{"download_url", cfg.DownloadURL},
+	} {
+		for _, item := range entry.acl.Deny {
+			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeDeny, Kind: entry.kind, Target: strings.TrimSpace(item)})
+		}
+		for _, item := range entry.acl.Ask {
+			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeAsk, Kind: entry.kind, Target: strings.TrimSpace(item)})
+		}
+		for _, item := range entry.acl.Allow {
+			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeAllow, Kind: entry.kind, Target: strings.TrimSpace(item)})
+		}
+	}
+}
+
+func (ir *IR) extractMCPConfig(cfg MCPConfig) error {
+	for _, entry := range []struct {
+		mode  RuleMode
+		items []string
+	}{
+		{ModeDeny, cfg.Deny},
+		{ModeAsk, cfg.Ask},
+		{ModeAllow, cfg.Allow},
+	} {
+		for _, raw := range entry.items {
+			srv, tl, err := parseMCPSpec(raw)
+			if err != nil {
+				return err
+			}
+			ir.MCP = append(ir.MCP, MCPRule{Mode: entry.mode, Server: srv, Tool: tl})
+		}
+	}
+	return nil
+}
+
+func (ir *IR) extractActionList(cfg *permissions.Config, actions []permissions.ActionSpec, mode RuleMode, applied map[string][]string) error {
+	for _, a := range actions {
 		src := a.NameOrMatch()
 		ir.Commands = append(ir.Commands, CommandRule{
-			Deny:  false,
+			Mode:  mode,
 			Name:  src,
 			Match: a.Match,
 		})
 		var exprs []string
-		if a.Name != "" {
+		if a.Name != "" && applied != nil {
 			exprs = append(exprs, applied[a.Name]...)
 		}
-		exprs = append(exprs, applied[permissions.AllActions]...)
+		if applied != nil {
+			exprs = append(exprs, applied[permissions.AllActions]...)
+		}
 		exprs = append(exprs, a.Permissions...)
 
-		if err := ir.expandExprs(cfg, src, exprs, make(map[string]bool)); err != nil {
-			return nil, err
+		if err := ir.expandExprs(cfg, src, mode, exprs, make(map[string]bool)); err != nil {
+			return err
 		}
 	}
-	return ir, nil
+	return nil
 }
 
 func collectAppliedSets(cfg *permissions.Config) map[string][]string {
@@ -138,38 +233,56 @@ func collectAppliedSets(cfg *permissions.Config) map[string][]string {
 	return out
 }
 
-func (ir *IR) expandExprs(cfg *permissions.Config, src string, exprs []string, stack map[string]bool) error {
+func (ir *IR) expandExprs(cfg *permissions.Config, src string, baseMode RuleMode, exprs []string, stack map[string]bool) error {
 	for _, raw := range exprs {
 		ex, err := parseExpr(raw)
 		if err != nil {
 			return err
 		}
-		if err := ir.handleExpr(cfg, src, raw, ex, stack); err != nil {
+		if err := ir.handleExpr(cfg, src, baseMode, raw, ex, stack); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (ir *IR) handleExpr(cfg *permissions.Config, src, raw string, ex parsedExpr, stack map[string]bool) error {
+func effectiveMode(baseMode RuleMode, negate bool) RuleMode {
+	if negate {
+		return ModeDeny
+	}
+	return baseMode
+}
+
+func (ir *IR) handleExpr(cfg *permissions.Config, src string, baseMode RuleMode, raw string, ex parsedExpr, stack map[string]bool) error {
 	switch ex.name {
 	case "use":
-		return ir.handleUse(cfg, src, ex.args, stack)
+		return ir.handleUse(cfg, src, baseMode, ex.args, stack)
 	case permissions.FuncReadGlob, permissions.FuncWriteGlob, permissions.FuncExecGlob:
-		ir.addFileRules(ex.deny, strings.TrimSuffix(ex.name, "_glob"), ex.args, false)
+		ir.addFileRules(effectiveMode(baseMode, ex.deny), strings.TrimSuffix(ex.name, "_glob"), ex.args, false)
 	case permissions.FuncReadRegex, permissions.FuncWriteRegex, permissions.FuncExecRegex:
-		ir.addFileRules(ex.deny, strings.TrimSuffix(ex.name, "_regex"), ex.args, true)
+		ir.addFileRules(effectiveMode(baseMode, ex.deny), strings.TrimSuffix(ex.name, "_regex"), ex.args, true)
 	case permissions.FuncAction, "allow", "deny":
-		ir.handleNestedAction(src, raw, ex)
+		ir.handleNestedAction(src, baseMode, raw, ex)
 	case permissions.FuncNetACL:
-		return ir.handleNetACL(cfg, src, ex.args)
+		return ir.handleNetACL(cfg, src, baseMode, ex.args)
 	case permissions.FuncNetConnect:
+		mode := effectiveMode(baseMode, ex.deny)
 		for _, a := range ex.args {
-			ir.Nets = append(ir.Nets, NetRule{Deny: ex.deny, Kind: "net_connect", Value: a})
+			ir.Nets = append(ir.Nets, NetRule{Mode: mode, Kind: "net_connect", Value: a})
 		}
 	case "trusted_workspace":
 		for _, a := range ex.args {
 			ir.Trusted = append(ir.Trusted, TrustedRule{Deny: ex.deny, Path: a})
+		}
+	case "mcp":
+		return ir.handleMCPExpr(effectiveMode(baseMode, ex.deny), ex.args)
+	case "web_search":
+		mode := effectiveMode(baseMode, ex.deny)
+		ir.WebSearch = &mode
+	case "execute_url", "download_url":
+		mode := effectiveMode(baseMode, ex.deny)
+		for _, a := range ex.args {
+			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: mode, Kind: ex.name, Target: strings.TrimSpace(a)})
 		}
 	default:
 		ir.Diagnostics = append(ir.Diagnostics, Diagnostic{
@@ -181,13 +294,24 @@ func (ir *IR) handleExpr(cfg *permissions.Config, src, raw string, ex parsedExpr
 	return nil
 }
 
-func (ir *IR) handleUse(cfg *permissions.Config, src string, args []string, stack map[string]bool) error {
+func (ir *IR) handleMCPExpr(mode RuleMode, args []string) error {
+	for _, a := range args {
+		srv, tl, err := parseMCPSpec(a)
+		if err != nil {
+			return err
+		}
+		ir.MCP = append(ir.MCP, MCPRule{Mode: mode, Server: srv, Tool: tl})
+	}
+	return nil
+}
+
+func (ir *IR) handleUse(cfg *permissions.Config, src string, baseMode RuleMode, args []string, stack map[string]bool) error {
 	for _, setName := range args {
 		if stack[setName] {
 			return fmt.Errorf("cyclic use(%q) in %s", setName, src)
 		}
 		stack[setName] = true
-		err := ir.expandExprs(cfg, src, cfg.Permissions[setName], stack)
+		err := ir.expandExprs(cfg, src, baseMode, cfg.Permissions[setName], stack)
 		delete(stack, setName)
 		if err != nil {
 			return err
@@ -196,17 +320,18 @@ func (ir *IR) handleUse(cfg *permissions.Config, src string, args []string, stac
 	return nil
 }
 
-func (ir *IR) addFileRules(deny bool, op string, args []string, isRegex bool) {
+func (ir *IR) addFileRules(mode RuleMode, op string, args []string, isRegex bool) {
 	for _, a := range args {
-		ir.Files = append(ir.Files, FileRule{Deny: deny, Op: op, Pattern: a, IsRegex: isRegex})
+		ir.Files = append(ir.Files, FileRule{Mode: mode, Op: op, Pattern: a, IsRegex: isRegex})
 	}
 }
 
-func (ir *IR) handleNestedAction(src, raw string, ex parsedExpr) {
+func (ir *IR) handleNestedAction(src string, baseMode RuleMode, raw string, ex parsedExpr) {
 	deny := ex.deny
 	if ex.name == "deny" {
 		deny = !deny
 	}
+	mode := effectiveMode(baseMode, deny)
 	ir.Diagnostics = append(ir.Diagnostics, Diagnostic{
 		Source: src,
 		Expr:   raw,
@@ -214,60 +339,60 @@ func (ir *IR) handleNestedAction(src, raw string, ex parsedExpr) {
 	})
 	for _, a := range ex.args {
 		ir.Commands = append(ir.Commands, CommandRule{
-			Deny:  deny,
+			Mode:  mode,
 			Name:  src,
 			Match: permissions.ActionMatch{Command: a, Raw: a},
 		})
 	}
 }
 
-func (ir *IR) handleNetACL(cfg *permissions.Config, src string, args []string) error {
+func (ir *IR) handleNetACL(cfg *permissions.Config, src string, baseMode RuleMode, args []string) error {
 	for _, name := range args {
 		acl, ok := cfg.Network[name]
 		if !ok {
 			return fmt.Errorf("unknown network ACL %q in %s", name, src)
 		}
-		ir.addNetworkACL(acl)
+		ir.addNetworkACL(acl, baseMode)
 	}
 	return nil
 }
 
-func (ir *IR) addNetworkACL(acl permissions.NetworkACLConfig) {
+func (ir *IR) addNetworkACL(acl permissions.NetworkACLConfig, baseMode RuleMode) {
 	for _, d := range acl.Domains.Deny {
-		ir.Nets = append(ir.Nets, NetRule{Deny: true, Kind: "domain", Value: d})
+		ir.Nets = append(ir.Nets, NetRule{Mode: ModeDeny, Kind: "domain", Value: d})
 	}
 	for _, d := range acl.Domains.Allow {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "domain", Value: d})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "domain", Value: d})
 	}
 	if acl.Domains.AllowAll {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "domain_all", Value: "*"})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "domain_all", Value: "*"})
 	}
 	for _, u := range acl.URLs.DenyPrefixes {
-		ir.Nets = append(ir.Nets, NetRule{Deny: true, Kind: "url_prefix", Value: u})
+		ir.Nets = append(ir.Nets, NetRule{Mode: ModeDeny, Kind: "url_prefix", Value: u})
 	}
 	for _, u := range acl.URLs.AllowPrefixes {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "url_prefix", Value: u})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "url_prefix", Value: u})
 	}
 	for _, u := range acl.URLs.DenyRegexps {
-		ir.Nets = append(ir.Nets, NetRule{Deny: true, Kind: "url_regex", Value: u})
+		ir.Nets = append(ir.Nets, NetRule{Mode: ModeDeny, Kind: "url_regex", Value: u})
 	}
 	for _, u := range acl.URLs.AllowRegexps {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "url_regex", Value: u})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "url_regex", Value: u})
 	}
 	if acl.URLs.AllowAll {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "url_all", Value: "*"})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "url_all", Value: "*"})
 	}
 	for _, ip := range acl.IPs.Deny {
-		ir.Nets = append(ir.Nets, NetRule{Deny: true, Kind: "ip", Value: ip})
+		ir.Nets = append(ir.Nets, NetRule{Mode: ModeDeny, Kind: "ip", Value: ip})
 	}
 	for _, ip := range acl.IPs.Allow {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "ip", Value: ip})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "ip", Value: ip})
 	}
 	for _, p := range acl.Ports.Deny {
-		ir.Nets = append(ir.Nets, NetRule{Deny: true, Kind: "port", Value: fmt.Sprintf("%d", p)})
+		ir.Nets = append(ir.Nets, NetRule{Mode: ModeDeny, Kind: "port", Value: fmt.Sprintf("%d", p)})
 	}
 	for _, p := range acl.Ports.Allow {
-		ir.Nets = append(ir.Nets, NetRule{Deny: false, Kind: "port", Value: fmt.Sprintf("%d", p)})
+		ir.Nets = append(ir.Nets, NetRule{Mode: baseMode, Kind: "port", Value: fmt.Sprintf("%d", p)})
 	}
 }
 

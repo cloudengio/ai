@@ -19,7 +19,7 @@ func TranslateAgy(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*AgentPe
 	diags := slices.Clone(ir.Diagnostics)
 
 	for _, c := range ir.Commands {
-		out.add(c.Deny, matchToAgyCommand(c.Match))
+		out.add(c.Mode, matchToAgyCommand(c.Match))
 	}
 
 	for _, f := range ir.Files {
@@ -33,25 +33,74 @@ func TranslateAgy(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*AgentPe
 		}
 		switch f.Op {
 		case "read":
-			out.add(f.Deny, fmt.Sprintf("read_file(%s)", f.Pattern))
+			out.add(f.Mode, fmt.Sprintf("read_file(%s)", f.Pattern))
 		case "write":
-			out.add(f.Deny, fmt.Sprintf("write_file(%s)", f.Pattern))
+			out.add(f.Mode, fmt.Sprintf("write_file(%s)", f.Pattern))
 		case "exec":
-			out.add(f.Deny, fmt.Sprintf("command(%s)", f.Pattern))
+			out.add(f.Mode, fmt.Sprintf("command(%s)", f.Pattern))
 		}
 	}
 
-	for _, n := range ir.Nets {
+	diags = append(diags, translateAgyNets(ir.Nets, out)...)
+	for _, m := range ir.MCP {
+		if m.Server == "*" && m.Tool == "*" {
+			out.add(m.Mode, "mcp(*)")
+			continue
+		}
+		out.add(m.Mode, fmt.Sprintf("mcp(%s/%s)", m.Server, m.Tool))
+	}
+
+	if ir.WebSearch != nil {
+		diags = append(diags, Diagnostic{
+			Source: "web_search",
+			Reason: "web_search is only supported for Claude Code",
+		})
+	}
+	translateAgyBrowser(ir.BrowserRules, out)
+
+	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
+		return nil, err
+	}
+	if !ir.Sandbox.Empty() {
+		sb := ir.Sandbox
+		out.Sandbox = &sb
+	}
+
+	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
+		return nil, err
+	}
+	out.finalize()
+	return out, nil
+}
+
+func translateAgyBrowser(rules []BrowserRule, out *AgentPermissions) {
+	for _, b := range rules {
+		if strings.Contains(b.Target, "://") {
+			pat := b.Target
+			if !strings.HasSuffix(pat, "*") {
+				pat += "*"
+			}
+			out.add(b.Mode, fmt.Sprintf("%s(%s)", b.Kind, pat))
+			continue
+		}
+		host := strings.TrimPrefix(strings.TrimPrefix(b.Target, "*."), ".")
+		out.add(b.Mode, fmt.Sprintf("%s(domain:%s)", b.Kind, host))
+	}
+}
+
+func translateAgyNets(nets []NetRule, out *AgentPermissions) []Diagnostic {
+	var diags []Diagnostic
+	for _, n := range nets {
 		switch n.Kind {
 		case "domain":
 			host := strings.TrimPrefix(strings.TrimPrefix(n.Value, "*."), ".")
-			out.add(n.Deny, fmt.Sprintf("read_url(domain:%s)", host))
+			out.add(n.Mode, fmt.Sprintf("read_url(domain:%s)", host))
 		case "url_prefix":
 			pat := n.Value
 			if !strings.HasSuffix(pat, "*") {
 				pat += "*"
 			}
-			out.add(n.Deny, fmt.Sprintf("read_url(%s)", pat))
+			out.add(n.Mode, fmt.Sprintf("read_url(%s)", pat))
 		default:
 			diags = append(diags, Diagnostic{
 				Source: "network",
@@ -60,16 +109,7 @@ func TranslateAgy(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*AgentPe
 			})
 		}
 	}
-
-	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
-		return nil, err
-	}
-
-	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
-		return nil, err
-	}
-	out.finalize()
-	return out, nil
+	return diags
 }
 
 func matchToAgyCommand(m permissions.ActionMatch) string {

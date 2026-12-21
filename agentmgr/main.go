@@ -272,10 +272,14 @@ func runMerge(ctx context.Context, agent string, fv *mergeFlags, args []string, 
 	if err := perms.MergeWithGlobal(targetDoc, globalDoc, generated, cp, rio.stderr); err != nil {
 		return err
 	}
-	if agent == "agy" {
+	switch agent {
+	case "agy":
 		if err := perms.MergeAgyTrusted(targetDoc, globalDoc, generated, cp, rio.stderr); err != nil {
 			return err
 		}
+		targetDoc.ApplyAgySandbox(generated.Sandbox)
+	case "claude":
+		targetDoc.ApplyClaudeSandbox(generated.Sandbox)
 	}
 	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
 		return err
@@ -298,10 +302,14 @@ func runReplace(ctx context.Context, agent string, fv *replaceFlags, args []stri
 	if err := perms.ReplaceWithGlobal(targetDoc, globalDoc, generated, fv.ClearAsk, rio.stderr); err != nil {
 		return err
 	}
-	if agent == "agy" {
+	switch agent {
+	case "agy":
 		if err := perms.ReplaceAgyTrusted(targetDoc, globalDoc, generated); err != nil {
 			return err
 		}
+		targetDoc.ApplyAgySandbox(generated.Sandbox)
+	case "claude":
+		targetDoc.ApplyClaudeSandbox(generated.Sandbox)
 	}
 	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
 		return err

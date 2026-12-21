@@ -140,6 +140,7 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 		items []string
 	}{
 		{"allow", generated.Allow},
+		{"ask", generated.Ask},
 		{"deny", generated.Deny},
 		{"trustedWorkspaces", generated.TrustedWorkspaces},
 	} {
@@ -156,9 +157,52 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 			}
 		}
 	}
+	if generated.Sandbox != nil && !generated.Sandbox.Empty() {
+		hasRules = true
+		if err := formatSandboxText(w, generated.Sandbox); err != nil {
+			return err
+		}
+	}
 	if !hasRules {
 		_, err := fmt.Fprintln(w, "no permissions configured")
 		return err
+	}
+	return nil
+}
+
+func formatSandboxText(w io.Writer, sb *SandboxConfig) error {
+	if _, err := fmt.Fprintln(w, "sandbox:"); err != nil {
+		return err
+	}
+	if sb.Enabled != nil {
+		if _, err := fmt.Fprintf(w, "  enabled: %v\n", *sb.Enabled); err != nil {
+			return err
+		}
+	}
+	if sb.FailIfUnavailable != nil {
+		if _, err := fmt.Fprintf(w, "  failIfUnavailable: %v\n", *sb.FailIfUnavailable); err != nil {
+			return err
+		}
+	}
+	if sb.ToolPermission != "" {
+		if _, err := fmt.Fprintf(w, "  toolPermission: %s\n", sb.ToolPermission); err != nil {
+			return err
+		}
+	}
+	if sb.AgentMode != "" {
+		if _, err := fmt.Fprintf(w, "  agentMode: %s\n", sb.AgentMode); err != nil {
+			return err
+		}
+	}
+	if sb.AllowNonWorkspaceAccess != nil {
+		if _, err := fmt.Fprintf(w, "  allowNonWorkspaceAccess: %v\n", *sb.AllowNonWorkspaceAccess); err != nil {
+			return err
+		}
+	}
+	if len(sb.Network.AllowedDomains) > 0 {
+		if _, err := fmt.Fprintf(w, "  allowedDomains: %v\n", sb.Network.AllowedDomains); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -167,9 +211,15 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 // settings.json format.
 func FormatGeneratedJSON(w io.Writer, agent string, generated *AgentPermissions) error {
 	doc := &SettingsDoc{root: map[string]any{}}
-	doc.SetPermissions(generated.Allow, nil, generated.Deny)
-	if agent == "agy" && len(generated.TrustedWorkspaces) > 0 {
-		doc.SetTrustedWorkspaces(generated.TrustedWorkspaces)
+	doc.SetPermissions(generated.Allow, generated.Ask, generated.Deny)
+	if agent == "agy" {
+		if len(generated.TrustedWorkspaces) > 0 {
+			doc.SetTrustedWorkspaces(generated.TrustedWorkspaces)
+		}
+		doc.ApplyAgySandbox(generated.Sandbox)
+	}
+	if agent == "claude" {
+		doc.ApplyClaudeSandbox(generated.Sandbox)
 	}
 	b, err := doc.MarshalIndent()
 	if err != nil {

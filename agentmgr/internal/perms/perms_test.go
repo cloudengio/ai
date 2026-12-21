@@ -547,3 +547,280 @@ allow:
 		t.Errorf("merged Deny mismatch:\n got: %v\nwant: %v", got.Deny, wantDeny)
 	}
 }
+
+func TestAskBlock(t *testing.T) {
+	dir := t.TempDir()
+	f := writeTempYAML(t, dir, "ask.yaml", `
+network:
+  docs:
+    domains:
+      allow:
+        - docs.example.com
+ask:
+  - name: git-push
+    match: '^git\s+push\b'
+    permissions:
+      - read_glob('/secrets/**')
+      - write_glob('/etc/**')
+      - netacl('docs')
+allow:
+  - match: '^git\s+status$'
+`)
+	cfg, err := perms.Load(t.Context(), []string{f}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := perms.ExtractIR(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claudePerms, err := perms.TranslateClaude(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAsk := []string{
+		"Bash(git push *)",
+		"Edit(//etc/**)",
+		"Read(//secrets/**)",
+		"WebFetch(domain:docs.example.com)",
+	}
+	if !slices.Equal(claudePerms.Ask, wantAsk) {
+		t.Errorf("Claude Ask mismatch:\n got: %v\nwant: %v", claudePerms.Ask, wantAsk)
+	}
+
+	agyPerms, err := perms.TranslateAgy(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAgyAsk := []string{
+		"command(regex:^git\\s+push\\b)",
+		"read_file(/secrets/**)",
+		"read_url(domain:docs.example.com)",
+		"write_file(/etc/**)",
+	}
+	if !slices.Equal(agyPerms.Ask, wantAgyAsk) {
+		t.Errorf("Agy Ask mismatch:\n got: %v\nwant: %v", agyPerms.Ask, wantAgyAsk)
+	}
+}
+
+func TestMCPPermissions(t *testing.T) {
+	dir := t.TempDir()
+	f := writeTempYAML(t, dir, "mcp.yaml", `
+mcp:
+  allow:
+    - gograph/*
+    - github/get_issue
+  ask:
+    - github/create_issue
+  deny:
+    - untrusted/*
+    - github/delete_repository
+allow:
+  - match: '^git\s+status$'
+    permissions:
+      - mcp('gograph-workspace')
+      - '!mcp("gograph-workspace/admin_*")'
+`)
+	cfg, err := perms.Load(t.Context(), []string{f}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := perms.ExtractIR(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claudePerms, err := perms.TranslateClaude(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantClaudeAllow := []string{"Bash(git status)", "mcp__github__get_issue", "mcp__gograph-workspace__*", "mcp__gograph__*"}
+	wantClaudeAsk := []string{"mcp__github__create_issue"}
+	wantClaudeDeny := []string{"mcp__github__delete_repository", "mcp__gograph-workspace__admin_*", "mcp__untrusted__*"}
+	if !slices.Equal(claudePerms.Allow, wantClaudeAllow) {
+		t.Errorf("Claude Allow mismatch:\n got: %v\nwant: %v", claudePerms.Allow, wantClaudeAllow)
+	}
+	if !slices.Equal(claudePerms.Ask, wantClaudeAsk) {
+		t.Errorf("Claude Ask mismatch:\n got: %v\nwant: %v", claudePerms.Ask, wantClaudeAsk)
+	}
+	if !slices.Equal(claudePerms.Deny, wantClaudeDeny) {
+		t.Errorf("Claude Deny mismatch:\n got: %v\nwant: %v", claudePerms.Deny, wantClaudeDeny)
+	}
+
+	agyPerms, err := perms.TranslateAgy(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAgyAllow := []string{"command(git status)", "mcp(github/get_issue)", "mcp(gograph-workspace/*)", "mcp(gograph/*)"}
+	wantAgyAsk := []string{"mcp(github/create_issue)"}
+	wantAgyDeny := []string{"mcp(github/delete_repository)", "mcp(gograph-workspace/admin_*)", "mcp(untrusted/*)"}
+	if !slices.Equal(agyPerms.Allow, wantAgyAllow) {
+		t.Errorf("Agy Allow mismatch:\n got: %v\nwant: %v", agyPerms.Allow, wantAgyAllow)
+	}
+	if !slices.Equal(agyPerms.Ask, wantAgyAsk) {
+		t.Errorf("Agy Ask mismatch:\n got: %v\nwant: %v", agyPerms.Ask, wantAgyAsk)
+	}
+	if !slices.Equal(agyPerms.Deny, wantAgyDeny) {
+		t.Errorf("Agy Deny mismatch:\n got: %v\nwant: %v", agyPerms.Deny, wantAgyDeny)
+	}
+}
+
+func TestMCPWildcard(t *testing.T) {
+	dir := t.TempDir()
+	fWild := writeTempYAML(t, dir, "mcp_wild.yaml", "mcp:\n  allow:\n    - '*'\n")
+	wildCfg, err := perms.Load(t.Context(), []string{fWild}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wildIR, err := perms.ExtractIR(wildCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := perms.TranslateClaude(wildIR, perms.UnsupportedError, nil); err == nil {
+		t.Fatal("expected error for mcp(*) in Claude strict mode")
+	}
+	wildAgy, err := perms.TranslateAgy(wildIR, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wildAgy.Allow, []string{"mcp(*)"}) {
+		t.Errorf("expected mcp(*) for agy, got %v", wildAgy.Allow)
+	}
+}
+
+func TestWebAndBrowserRules(t *testing.T) {
+	dir := t.TempDir()
+	fSearch := writeTempYAML(t, dir, "search.yaml", `
+web:
+  search: allow
+`)
+	cfgSearch, err := perms.Load(t.Context(), []string{fSearch}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	irSearch, err := perms.ExtractIR(cfgSearch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeSearch, err := perms.TranslateClaude(irSearch, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(claudeSearch.Allow, []string{"WebSearch"}) {
+		t.Errorf("expected [WebSearch], got %v", claudeSearch.Allow)
+	}
+	if _, err := perms.TranslateAgy(irSearch, perms.UnsupportedError, nil); err == nil {
+		t.Fatal("expected error for web.search in agy strict mode")
+	}
+
+	fBrowser := writeTempYAML(t, dir, "browser.yaml", `
+web:
+  execute_url:
+    allow:
+      - https://127.0.0.1/
+    ask:
+      - example.com
+    deny:
+      - evil.com
+  download_url:
+    allow:
+      - github.com
+allow:
+  - match: '^git\s+status$'
+    permissions:
+      - '!download_url("bad.example.com")'
+`)
+	cfgBrowser, err := perms.Load(t.Context(), []string{fBrowser}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	irBrowser, err := perms.ExtractIR(cfgBrowser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := perms.TranslateClaude(irBrowser, perms.UnsupportedError, nil); err == nil {
+		t.Fatal("expected error for execute_url/download_url in claude strict mode")
+	}
+	agyBrowser, err := perms.TranslateAgy(irBrowser, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAllow := []string{"command(git status)", "download_url(domain:github.com)", "execute_url(https://127.0.0.1/*)"}
+	wantAsk := []string{"execute_url(domain:example.com)"}
+	wantDeny := []string{"download_url(domain:bad.example.com)", "execute_url(domain:evil.com)"}
+	if !slices.Equal(agyBrowser.Allow, wantAllow) {
+		t.Errorf("agy Allow mismatch:\n got: %v\nwant: %v", agyBrowser.Allow, wantAllow)
+	}
+	if !slices.Equal(agyBrowser.Ask, wantAsk) {
+		t.Errorf("agy Ask mismatch:\n got: %v\nwant: %v", agyBrowser.Ask, wantAsk)
+	}
+	if !slices.Equal(agyBrowser.Deny, wantDeny) {
+		t.Errorf("agy Deny mismatch:\n got: %v\nwant: %v", agyBrowser.Deny, wantDeny)
+	}
+}
+
+func TestSandboxConfig(t *testing.T) {
+	dir := t.TempDir()
+	f := writeTempYAML(t, dir, "sandbox.yaml", `
+sandbox:
+  enabled: true
+  fail_if_unavailable: true
+  tool_permission: proceed-in-sandbox
+  agent_mode: auto
+  allow_non_workspace_access: false
+  filesystem:
+    deny_read: ['./.env']
+    allow_write: ['./src/**']
+  network:
+    allowed_domains: ['pkg.go.dev', 'api.github.com']
+allow:
+  - match: '^go\s+test\b'
+`)
+	cfg, err := perms.Load(t.Context(), []string{f}, perms.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := perms.ExtractIR(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claudePerms, err := perms.TranslateClaude(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cDoc, _, err := perms.LoadSettings(filepath.Join(dir, "missing-claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cDoc.ApplyClaudeSandbox(claudePerms.Sandbox)
+	cRaw, err := cDoc.MarshalIndent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"failIfUnavailable": true`, `"denyRead"`, `"./.env"`, `"allowedDomains"`, `"pkg.go.dev"`} {
+		if !strings.Contains(string(cRaw), want) {
+			t.Errorf("expected %s in claude sandbox JSON:\n%s", want, string(cRaw))
+		}
+	}
+
+	agyPerms, err := perms.TranslateAgy(ir, perms.UnsupportedError, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aDoc, _, err := perms.LoadSettings(filepath.Join(dir, "missing-agy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aDoc.ApplyAgySandbox(agyPerms.Sandbox)
+	aRaw, err := aDoc.MarshalIndent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"enableTerminalSandbox": true`, `"toolPermission": "proceed-in-sandbox"`, `"agentMode": "auto"`, `"allowNonWorkspaceAccess": false`} {
+		if !strings.Contains(string(aRaw), want) {
+			t.Errorf("expected %s in agy sandbox JSON:\n%s", want, string(aRaw))
+		}
+	}
+}
