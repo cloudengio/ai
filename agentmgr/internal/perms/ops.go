@@ -59,18 +59,30 @@ func MergeWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, p
 	genDenySet := toSet(effective.Deny)
 	existingDenySet := toSet(deny)
 
-	allow, ask, err = resolveGenDenyConflicts(allow, ask, genDenySet, policy, warnOut)
+	if allow, err = removeGeneratedDeny("allow", allow, genDenySet, policy, warnOut); err != nil {
+		return err
+	}
+	if ask, err = removeGeneratedDeny("ask", ask, genDenySet, policy, warnOut); err != nil {
+		return err
+	}
+	genAllow, err := filterDenied("allow", "existing", effective.Allow, existingDenySet, policy, warnOut)
 	if err != nil {
 		return err
 	}
-	filteredGenAllow, err := resolveExistingDenyConflicts(effective.Allow, existingDenySet, policy, warnOut)
+	genAsk, err := filterDenied("ask", "existing", effective.Ask, existingDenySet, policy, warnOut)
 	if err != nil {
 		return err
 	}
 
-	mergedAllow := mergeSlices(allow, filteredGenAllow)
-	mergedAsk := mergeSlices(ask, filterOut(effective.Ask, existingDenySet))
+	mergedAllow := mergeSlices(allow, genAllow)
+	mergedAsk := mergeSlices(ask, genAsk)
 	mergedDeny := mergeSlices(deny, effective.Deny)
+	askSet := toSet(mergedAsk)
+	for _, r := range mergedAllow {
+		if askSet[r] {
+			warnf(warnOut, "notice: rule %q is in both allow and ask, ask takes precedence\n", r)
+		}
+	}
 	doc.SetPermissions(mergedAllow, mergedAsk, mergedDeny)
 	return nil
 }
@@ -142,37 +154,33 @@ func filterAgainstGlobal(globalDoc *SettingsDoc, generated *AgentPermissions, po
 	}
 
 	out := &AgentPermissions{}
-	if out.Allow, err = filterListAgainstGlobalDeny("allow", generated.Allow, gAllowSet, gDenySet, policy, warnOut); err != nil {
+	if out.Allow, err = filterDenied("allow", "global", generated.Allow, gDenySet, policy, warnOut); err != nil {
 		return nil, err
 	}
-	if out.Ask, err = filterListAgainstGlobalDeny("ask", generated.Ask, gAskSet, gDenySet, policy, warnOut); err != nil {
+	if out.Ask, err = filterDenied("ask", "global", generated.Ask, gDenySet, policy, warnOut); err != nil {
 		return nil, err
 	}
-	for _, r := range generated.Deny {
-		if !gDenySet[r] {
-			out.Deny = append(out.Deny, r)
-		}
-	}
+	out.Allow = filterOut(out.Allow, gAllowSet)
+	out.Ask = filterOut(out.Ask, gAskSet)
+	out.Deny = filterOut(generated.Deny, gDenySet)
 	return out, nil
 }
 
-func filterListAgainstGlobalDeny(kind string, rules []string, gSameSet, gDenySet map[string]bool, policy ConflictPolicy, warnOut io.Writer) ([]string, error) {
+// filterDenied removes generated rules that are in denySet, which is the deny
+// list for scope, according to policy.
+func filterDenied(kind, scope string, rules []string, denySet map[string]bool, policy ConflictPolicy, warnOut io.Writer) ([]string, error) {
 	var out []string
 	for _, r := range rules {
-		if gDenySet[r] {
+		if denySet[r] {
 			switch policy {
 			case ConflictError:
-				return nil, fmt.Errorf("conflict: rule %q is in global deny and generated %s", r, kind)
+				return nil, fmt.Errorf("conflict: rule %q is in %s deny and generated %s", r, scope, kind)
 			case ConflictDenyWins:
-				if warnOut != nil {
-					_, _ = fmt.Fprintf(warnOut, "warning: skipping generated %s %q because it is in global deny\n", kind, r)
-				}
+				warnf(warnOut, "warning: skipping generated %s %q because it is in %s deny\n", kind, r, scope)
 				continue
 			}
 		}
-		if !gSameSet[r] {
-			out = append(out, r)
-		}
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -194,50 +202,30 @@ func checkGlobalAllowConflicts(genDeny []string, gAllowSet, gAskSet map[string]b
 	return nil
 }
 
-func resolveGenDenyConflicts(allow, ask []string, genDenySet map[string]bool, policy ConflictPolicy, warnOut io.Writer) ([]string, []string, error) {
-	for _, r := range allow {
-		if !genDenySet[r] {
-			continue
-		}
-		switch policy {
-		case ConflictError:
-			return nil, nil, fmt.Errorf("conflict: rule %q is in existing allow and generated deny", r)
-		case ConflictDenyWins:
-			if warnOut != nil {
-				_, _ = fmt.Fprintf(warnOut, "notice: removing %q from allow because it is in generated deny\n", r)
-			}
-		}
-	}
-	switch policy {
-	case ConflictDenyWins:
-		return filterOut(allow, genDenySet), filterOut(ask, genDenySet), nil
-	case ConflictError:
-		for _, r := range ask {
-			if genDenySet[r] {
-				return nil, nil, fmt.Errorf("conflict: rule %q is in existing ask and generated deny", r)
-			}
-		}
-	}
-	return allow, ask, nil
-}
-
-func resolveExistingDenyConflicts(genAllow []string, existingDenySet map[string]bool, policy ConflictPolicy, warnOut io.Writer) ([]string, error) {
-	var filtered []string
-	for _, r := range genAllow {
-		if existingDenySet[r] {
+// removeGeneratedDeny removes existing rules that are in the generated deny list
+// according to policy.
+func removeGeneratedDeny(kind string, rules []string, genDenySet map[string]bool, policy ConflictPolicy, warnOut io.Writer) ([]string, error) {
+	var out []string
+	for _, r := range rules {
+		if genDenySet[r] {
 			switch policy {
 			case ConflictError:
-				return nil, fmt.Errorf("conflict: rule %q is in existing deny and generated allow", r)
+				return nil, fmt.Errorf("conflict: rule %q is in existing %s and generated deny", r, kind)
 			case ConflictDenyWins:
-				if warnOut != nil {
-					_, _ = fmt.Fprintf(warnOut, "warning: keeping %q in existing deny and skipping generated allow\n", r)
-				}
+				warnf(warnOut, "notice: removing %q from %s because it is in generated deny\n", r, kind)
 				continue
 			}
 		}
-		filtered = append(filtered, r)
+		out = append(out, r)
 	}
-	return filtered, nil
+	return out, nil
+}
+
+// warnf writes a formatted message to w if it is non-nil.
+func warnf(w io.Writer, format string, args ...any) {
+	if w != nil {
+		_, _ = fmt.Fprintf(w, format, args...)
+	}
 }
 
 func toSet(items []string) map[string]bool {
@@ -272,14 +260,15 @@ func mergeSlices(existing, added []string) []string {
 	return append(out, extra...)
 }
 
-// Replace overwrites doc's allow and deny lists with generated, preserving ask
-// unless clearAsk is true.
+// Replace overwrites doc's allow and deny lists with generated. The ask list is
+// also overwritten if generated has ask rules or clearAsk is true, otherwise it
+// is preserved.
 func Replace(doc *SettingsDoc, generated *AgentPermissions, clearAsk bool) error {
 	return ReplaceWithGlobal(doc, nil, generated, clearAsk, nil)
 }
 
-// ReplaceWithGlobal overwrites doc's allow and deny lists with generated,
-// omitting rules already present in globalDoc when globalDoc is non-nil.
+// ReplaceWithGlobal is like Replace but omits rules already present in globalDoc
+// when globalDoc is non-nil.
 func ReplaceWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, clearAsk bool, warnOut io.Writer) error {
 	effective := generated
 	if globalDoc != nil {
@@ -293,9 +282,7 @@ func ReplaceWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions,
 	if err != nil {
 		return err
 	}
-	if clearAsk {
-		ask = nil
-	} else if len(effective.Ask) > 0 {
+	if clearAsk || len(generated.Ask) > 0 {
 		ask = slices.Clone(effective.Ask)
 	}
 	doc.SetPermissions(slices.Clone(effective.Allow), ask, slices.Clone(effective.Deny))
@@ -403,17 +390,18 @@ func checkClaudeTrustConflicts(existing, genTrusted []string, untrustedSet map[s
 	return nil
 }
 
-// RuleGroup holds allow, ask, deny, and trustedWorkspaces rule lists for an analyze direction.
+// RuleGroup holds the rules and sandbox settings for an analyze direction.
 type RuleGroup struct {
 	Allow             []string `json:"allow,omitempty"`
 	Ask               []string `json:"ask,omitempty"`
 	Deny              []string `json:"deny,omitempty"`
 	TrustedWorkspaces []string `json:"trustedWorkspaces,omitempty"`
+	Sandbox           []string `json:"sandbox,omitempty"`
 }
 
-// Empty reports whether Allow, Ask, Deny, and TrustedWorkspaces are all empty.
+// Empty reports whether every list in g is empty.
 func (g RuleGroup) Empty() bool {
-	return len(g.Allow) == 0 && len(g.Ask) == 0 && len(g.Deny) == 0 && len(g.TrustedWorkspaces) == 0
+	return len(g.Allow) == 0 && len(g.Ask) == 0 && len(g.Deny) == 0 && len(g.TrustedWorkspaces) == 0 && len(g.Sandbox) == 0
 }
 
 // AnalyzeResult holds the two-way analysis between agent permissions and YAML permissions.
@@ -429,20 +417,12 @@ type AnalyzeResult struct {
 	askScopes     map[string]string
 	denyScopes    map[string]string
 	trustedScopes map[string]string
+	sandboxScopes map[string]string
 }
 
 // Equal reports whether agent and YAML permissions match with no conflicts.
 func (r *AnalyzeResult) Equal() bool {
 	return r.InAgentOnly.Empty() && r.InYAMLOnly.Empty() && len(r.Conflicts) == 0
-}
-
-// Analyze computes the two-way differences between doc's permissions and generated.
-func Analyze(doc *SettingsDoc, generated *AgentPermissions) (*AnalyzeResult, error) {
-	allow, _, deny, err := doc.ExtractPermissions()
-	if err != nil {
-		return nil, err
-	}
-	return AnalyzeScopes(&ShowScopeEntry{Exists: true, Allow: allow, Deny: deny}, nil, generated), nil
 }
 
 // AnalyzeScopes analyzes the combined permissions from global and/or local
@@ -457,38 +437,55 @@ func AnalyzeScopes(global, local *ShowScopeEntry, generated *AgentPermissions) *
 	askAgentOnly, askYAMLOnly, askBoth := diffSets(ask, generated.Ask)
 	denyAgentOnly, denyYAMLOnly, denyBoth := diffSets(deny, generated.Deny)
 	trustedAgentOnly, trustedYAMLOnly, trustedBoth := diffSets(trusted, generated.TrustedWorkspaces)
+	sandbox, sandboxScopes := combineSandbox(global, local, generated.Sandbox)
+	sandboxAgentOnly, sandboxYAMLOnly, sandboxBoth := diffSets(sandbox.Entries(), generated.Sandbox.Entries())
 
 	res := &AnalyzeResult{
 		Global:        global,
 		Local:         local,
-		InAgentOnly:   RuleGroup{Allow: allowAgentOnly, Ask: askAgentOnly, Deny: denyAgentOnly, TrustedWorkspaces: trustedAgentOnly},
-		InYAMLOnly:    RuleGroup{Allow: allowYAMLOnly, Ask: askYAMLOnly, Deny: denyYAMLOnly, TrustedWorkspaces: trustedYAMLOnly},
-		InBoth:        RuleGroup{Allow: allowBoth, Ask: askBoth, Deny: denyBoth, TrustedWorkspaces: trustedBoth},
+		InAgentOnly:   RuleGroup{Allow: allowAgentOnly, Ask: askAgentOnly, Deny: denyAgentOnly, TrustedWorkspaces: trustedAgentOnly, Sandbox: sandboxAgentOnly},
+		InYAMLOnly:    RuleGroup{Allow: allowYAMLOnly, Ask: askYAMLOnly, Deny: denyYAMLOnly, TrustedWorkspaces: trustedYAMLOnly, Sandbox: sandboxYAMLOnly},
+		InBoth:        RuleGroup{Allow: allowBoth, Ask: askBoth, Deny: denyBoth, TrustedWorkspaces: trustedBoth, Sandbox: sandboxBoth},
 		allowScopes:   allowScopes,
 		askScopes:     askScopes,
 		denyScopes:    denyScopes,
 		trustedScopes: trustedScopes,
+		sandboxScopes: sandboxScopes,
 	}
 
-	existingAllow := toSet(allow)
-	existingDeny := toSet(deny)
-	genAllow := toSet(generated.Allow)
-	genDeny := toSet(generated.Deny)
+	res.Conflicts = findConflicts([]modeRules{
+		{"allow", allow, allowScopes, toSet(generated.Allow)},
+		{"ask", ask, askScopes, toSet(generated.Ask)},
+		{"deny", deny, denyScopes, toSet(generated.Deny)},
+	})
+	return res
+}
 
+// modeRules holds the agent and YAML rules for one of allow, ask or deny.
+type modeRules struct {
+	mode   string
+	agent  []string
+	scopes map[string]string
+	yaml   map[string]bool
+}
+
+// findConflicts reports the agent rules that the YAML only has under other modes.
+func findConflicts(modes []modeRules) []string {
 	var conflicts []string
-	for r := range existingAllow {
-		if genDeny[r] {
-			conflicts = append(conflicts, fmt.Sprintf("%s (agent [%s]: allow, yaml: deny)", formatScopedItem(allowScopes, r), allowScopes[r]))
-		}
-	}
-	for r := range existingDeny {
-		if genAllow[r] {
-			conflicts = append(conflicts, fmt.Sprintf("%s (agent [%s]: deny, yaml: allow)", formatScopedItem(denyScopes, r), denyScopes[r]))
+	for _, m := range modes {
+		for _, r := range m.agent {
+			if m.yaml[r] {
+				continue
+			}
+			for _, other := range modes {
+				if other.yaml[r] {
+					conflicts = append(conflicts, fmt.Sprintf("%s (agent [%s]: %s, yaml: %s)", formatScopedItem(m.scopes, r), m.scopes[r], m.mode, other.mode))
+				}
+			}
 		}
 	}
 	slices.Sort(conflicts)
-	res.Conflicts = conflicts
-	return res
+	return conflicts
 }
 
 func combineScopedRules(global, local *ShowScopeEntry, get func(*ShowScopeEntry) []string) ([]string, map[string]string) {
@@ -595,7 +592,10 @@ func (r *AnalyzeResult) writeRuleGroup(w io.Writer, title string, g RuleGroup, s
 	if err := writeSublist(w, "deny", g.Deny, r.denyScopes, scoped); err != nil {
 		return err
 	}
-	return writeSublist(w, "trustedWorkspaces", g.TrustedWorkspaces, r.trustedScopes, scoped)
+	if err := writeSublist(w, "trustedWorkspaces", g.TrustedWorkspaces, r.trustedScopes, scoped); err != nil {
+		return err
+	}
+	return writeSublist(w, "sandbox", g.Sandbox, r.sandboxScopes, scoped)
 }
 
 func writeSublist(w io.Writer, kind string, items []string, scopes map[string]string, scoped bool) error {
@@ -636,7 +636,16 @@ func (r *AnalyzeResult) FormatJSON(w io.Writer) error {
 func FormatUnified(w io.Writer, global, local *ShowScopeEntry, generated *AgentPermissions) error {
 	allow, _ := combineScopedRules(global, local, func(e *ShowScopeEntry) []string { return e.Allow })
 	deny, _ := combineScopedRules(global, local, func(e *ShowScopeEntry) []string { return e.Deny })
-	exJSON, err := json.MarshalIndent(AgentPermissions{Allow: dedupSorted(allow), Deny: dedupSorted(deny)}, "", "  ")
+	ask, _ := combineScopedRules(global, local, func(e *ShowScopeEntry) []string { return e.Ask })
+	trusted, _ := combineScopedRules(global, local, func(e *ShowScopeEntry) []string { return e.TrustedWorkspaces })
+	sandbox, _ := combineSandbox(global, local, generated.Sandbox)
+	exJSON, err := json.MarshalIndent(AgentPermissions{
+		Allow:             dedupSorted(allow),
+		Ask:               dedupSorted(ask),
+		Deny:              dedupSorted(deny),
+		TrustedWorkspaces: dedupSorted(trusted),
+		Sandbox:           sandbox,
+	}, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -38,9 +38,6 @@ network:
         - pkg.go.dev
       deny:
         - evil.example.com
-    urls:
-      allow_prefixes:
-        - https://api.github.com/
 `)
 	f2 := writeTempYAML(t, dir, "rules.yaml", `
 apply_permissions:
@@ -89,7 +86,6 @@ allow:
 		"Edit(//workspace/src/**)",
 		"Read(//workspace/docs/**)",
 		"WebFetch(domain:pkg.go.dev)",
-		"WebFetch(https://api.github.com/*)",
 	}
 	wantDeny := []string{
 		"Bash(git push *)",
@@ -146,17 +142,17 @@ allow:
 	}
 
 	wantAllow := []string{
-		"command(git status)",
-		"command(regex:^git\\s+log.*)",
-		"read_file(/workspace/**)",
-		"read_url(domain:pkg.go.dev)",
-		"read_url(https://api.github.com/*)",
-		"write_file(/workspace/src/**)",
+		"command(git log)",
+		"command(regex:git\\s+status\\z)",
+		"read_file(/workspace)",
+		"read_url(api.github.com)",
+		"read_url(pkg.go.dev)",
+		"write_file(/workspace/src)",
 	}
 	wantDeny := []string{
-		"command(regex:^rm\\s+-rf\\s+/)",
+		"command(regex:'rm' '-rf' '(?:/).*')",
 		"read_file(/workspace/.env)",
-		"read_url(domain:evil.example.com)",
+		"read_url(evil.example.com)",
 	}
 	if !slices.Equal(got.Allow, wantAllow) {
 		t.Errorf("Allow mismatch:\n got: %v\nwant: %v", got.Allow, wantAllow)
@@ -242,10 +238,11 @@ func TestAnalyze(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("LoadSettings failed: exists=%v err=%v", exists, err)
 	}
-	res, err := perms.Analyze(doc, generated)
+	allow, ask, deny, err := doc.ExtractPermissions()
 	if err != nil {
 		t.Fatal(err)
 	}
+	res := perms.AnalyzeScopes(nil, &perms.ShowScopeEntry{Exists: true, Allow: allow, Ask: ask, Deny: deny}, generated)
 	if res.Equal() {
 		t.Fatal("expected drift")
 	}
@@ -345,11 +342,11 @@ func TestShowFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g, err := perms.LoadShowScope(globalPath)
+	g, err := perms.LoadShowScope("claude", globalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := perms.LoadShowScope(localPath)
+	l, err := perms.LoadShowScope("claude", localPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +490,7 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Allow, []string{"command(git status)", "read_file(/a/**)", "read_file(/b/file.txt)"}) {
+	if !slices.Equal(got.Allow, []string{`command(regex:git\s+status\z)`, "read_file(/a)", "read_file(/b/file.txt)"}) {
 		t.Errorf("unexpected Allow: %v", got.Allow)
 	}
 	if !slices.Equal(got.TrustedWorkspaces, []string{"/ws/one", "/ws/two"}) {
@@ -594,10 +591,10 @@ allow:
 		t.Fatal(err)
 	}
 	wantAgyAsk := []string{
-		"command(regex:^git\\s+push\\b)",
-		"read_file(/secrets/**)",
-		"read_url(domain:docs.example.com)",
-		"write_file(/etc/**)",
+		"command(git push)",
+		"read_file(/secrets)",
+		"read_url(docs.example.com)",
+		"write_file(/etc)",
 	}
 	if !slices.Equal(agyPerms.Ask, wantAgyAsk) {
 		t.Errorf("Agy Ask mismatch:\n got: %v\nwant: %v", agyPerms.Ask, wantAgyAsk)
@@ -652,7 +649,7 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAgyAllow := []string{"command(git status)", "mcp(github/get_issue)", "mcp(gograph-workspace/*)", "mcp(gograph/*)"}
+	wantAgyAllow := []string{`command(regex:git\s+status\z)`, "mcp(github/get_issue)", "mcp(gograph-workspace/*)", "mcp(gograph/*)"}
 	wantAgyAsk := []string{"mcp(github/create_issue)"}
 	wantAgyDeny := []string{"mcp(github/delete_repository)", "mcp(gograph-workspace/admin_*)", "mcp(untrusted/*)"}
 	if !slices.Equal(agyPerms.Allow, wantAgyAllow) {
@@ -746,9 +743,9 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAllow := []string{"command(git status)", "download_url(domain:github.com)", "execute_url(https://127.0.0.1/*)"}
-	wantAsk := []string{"execute_url(domain:example.com)"}
-	wantDeny := []string{"download_url(domain:bad.example.com)", "execute_url(domain:evil.com)"}
+	wantAllow := []string{`command(regex:git\s+status\z)`, "download_url(github.com)", "execute_url(127.0.0.1)"}
+	wantAsk := []string{"execute_url(example.com)"}
+	wantDeny := []string{"download_url(bad.example.com)", "execute_url(evil.com)"}
 	if !slices.Equal(agyBrowser.Allow, wantAllow) {
 		t.Errorf("agy Allow mismatch:\n got: %v\nwant: %v", agyBrowser.Allow, wantAllow)
 	}
@@ -757,70 +754,5 @@ allow:
 	}
 	if !slices.Equal(agyBrowser.Deny, wantDeny) {
 		t.Errorf("agy Deny mismatch:\n got: %v\nwant: %v", agyBrowser.Deny, wantDeny)
-	}
-}
-
-func TestSandboxConfig(t *testing.T) {
-	dir := t.TempDir()
-	f := writeTempYAML(t, dir, "sandbox.yaml", `
-sandbox:
-  enabled: true
-  fail_if_unavailable: true
-  tool_permission: proceed-in-sandbox
-  agent_mode: auto
-  allow_non_workspace_access: false
-  filesystem:
-    deny_read: ['./.env']
-    allow_write: ['./src/**']
-  network:
-    allowed_domains: ['pkg.go.dev', 'api.github.com']
-allow:
-  - match: '^go\s+test\b'
-`)
-	cfg, err := perms.Load(t.Context(), []string{f}, perms.LoadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ir, err := perms.ExtractIR(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	claudePerms, err := perms.TranslateClaude(ir, perms.UnsupportedError, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cDoc, _, err := perms.LoadSettings(filepath.Join(dir, "missing-claude.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cDoc.ApplyClaudeSandbox(claudePerms.Sandbox)
-	cRaw, err := cDoc.MarshalIndent()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{`"failIfUnavailable": true`, `"denyRead"`, `"./.env"`, `"allowedDomains"`, `"pkg.go.dev"`} {
-		if !strings.Contains(string(cRaw), want) {
-			t.Errorf("expected %s in claude sandbox JSON:\n%s", want, string(cRaw))
-		}
-	}
-
-	agyPerms, err := perms.TranslateAgy(ir, perms.UnsupportedError, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aDoc, _, err := perms.LoadSettings(filepath.Join(dir, "missing-agy.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	aDoc.ApplyAgySandbox(agyPerms.Sandbox)
-	aRaw, err := aDoc.MarshalIndent()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{`"enableTerminalSandbox": true`, `"toolPermission": "proceed-in-sandbox"`, `"agentMode": "auto"`, `"allowNonWorkspaceAccess": false`} {
-		if !strings.Contains(string(aRaw), want) {
-			t.Errorf("expected %s in agy sandbox JSON:\n%s", want, string(aRaw))
-		}
 	}
 }

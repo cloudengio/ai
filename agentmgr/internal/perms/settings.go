@@ -106,19 +106,20 @@ func (d *SettingsDoc) ExtractPermissions() (allow, ask, deny []string, err error
 	if !ok {
 		return nil, nil, nil, fmt.Errorf("expected permissions to be a JSON object, got %T", rawPerms)
 	}
-	if allow, err = extractStringSlice(pmap, "allow"); err != nil {
+	if allow, err = extractStringSlice(pmap, "allow", "permissions.allow"); err != nil {
 		return nil, nil, nil, err
 	}
-	if ask, err = extractStringSlice(pmap, "ask"); err != nil {
+	if ask, err = extractStringSlice(pmap, "ask", "permissions.ask"); err != nil {
 		return nil, nil, nil, err
 	}
-	if deny, err = extractStringSlice(pmap, "deny"); err != nil {
+	if deny, err = extractStringSlice(pmap, "deny", "permissions.deny"); err != nil {
 		return nil, nil, nil, err
 	}
 	return allow, ask, deny, nil
 }
 
-func extractStringSlice(m map[string]any, key string) ([]string, error) {
+// extractStringSlice returns the strings in m[key], name is used in errors.
+func extractStringSlice(m map[string]any, key, name string) ([]string, error) {
 	raw, ok := m[key]
 	if !ok || raw == nil {
 		return nil, nil
@@ -131,13 +132,13 @@ func extractStringSlice(m map[string]any, key string) ([]string, error) {
 		for i, item := range items {
 			s, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("permissions.%s[%d]: expected string, got %T", key, i, item)
+				return nil, fmt.Errorf("%s[%d]: expected string, got %T", name, i, item)
 			}
 			out = append(out, s)
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("permissions.%s: expected array, got %T", key, raw)
+		return nil, fmt.Errorf("%s: expected array, got %T", name, raw)
 	}
 }
 
@@ -156,7 +157,7 @@ func (d *SettingsDoc) SetPermissions(allow, ask, deny []string) {
 
 // ExtractTrustedWorkspaces returns the top-level trustedWorkspaces list from root.
 func (d *SettingsDoc) ExtractTrustedWorkspaces() ([]string, error) {
-	return extractStringSlice(d.root, "trustedWorkspaces")
+	return extractStringSlice(d.root, "trustedWorkspaces", "trustedWorkspaces")
 }
 
 // SetTrustedWorkspaces updates or removes top-level trustedWorkspaces in root.
@@ -216,74 +217,6 @@ func (d *SettingsDoc) SetClaudeProjectTrust(projectPath string, accepted bool) e
 	pmap[projectPath] = entry
 	d.root["projects"] = pmap
 	return nil
-}
-
-// ApplyClaudeSandbox applies sb to top-level root["sandbox"] in Claude settings.
-func (d *SettingsDoc) ApplyClaudeSandbox(sb *SandboxConfig) {
-	if sb == nil || sb.Empty() {
-		return
-	}
-	smap, ok := d.root["sandbox"].(map[string]any)
-	if !ok || smap == nil {
-		smap = map[string]any{}
-	}
-	if sb.FailIfUnavailable != nil {
-		smap["failIfUnavailable"] = *sb.FailIfUnavailable
-	}
-	applyClaudeSandboxFS(smap, sb.Filesystem)
-	if len(sb.Network.AllowedDomains) > 0 {
-		netMap, ok := smap["network"].(map[string]any)
-		if !ok || netMap == nil {
-			netMap = map[string]any{}
-		}
-		netMap["allowedDomains"] = slices.Clone(sb.Network.AllowedDomains)
-		smap["network"] = netMap
-	}
-	if len(smap) > 0 {
-		d.root["sandbox"] = smap
-	}
-}
-
-func applyClaudeSandboxFS(smap map[string]any, fsCfg SandboxFilesystemConfig) {
-	if len(fsCfg.AllowRead) == 0 && len(fsCfg.DenyRead) == 0 && len(fsCfg.AllowWrite) == 0 && len(fsCfg.DenyWrite) == 0 {
-		return
-	}
-	fsMap, ok := smap["filesystem"].(map[string]any)
-	if !ok || fsMap == nil {
-		fsMap = map[string]any{}
-	}
-	if len(fsCfg.AllowRead) > 0 {
-		fsMap["allowRead"] = slices.Clone(fsCfg.AllowRead)
-	}
-	if len(fsCfg.DenyRead) > 0 {
-		fsMap["denyRead"] = slices.Clone(fsCfg.DenyRead)
-	}
-	if len(fsCfg.AllowWrite) > 0 {
-		fsMap["allowWrite"] = slices.Clone(fsCfg.AllowWrite)
-	}
-	if len(fsCfg.DenyWrite) > 0 {
-		fsMap["denyWrite"] = slices.Clone(fsCfg.DenyWrite)
-	}
-	smap["filesystem"] = fsMap
-}
-
-// ApplyAgySandbox applies agy sandbox and execution mode fields to root.
-func (d *SettingsDoc) ApplyAgySandbox(sb *SandboxConfig) {
-	if sb == nil || sb.Empty() {
-		return
-	}
-	if sb.Enabled != nil {
-		d.root["enableTerminalSandbox"] = *sb.Enabled
-	}
-	if sb.ToolPermission != "" {
-		d.root["toolPermission"] = sb.ToolPermission
-	}
-	if sb.AgentMode != "" {
-		d.root["agentMode"] = sb.AgentMode
-	}
-	if sb.AllowNonWorkspaceAccess != nil {
-		d.root["allowNonWorkspaceAccess"] = *sb.AllowNonWorkspaceAccess
-	}
 }
 
 func setOrDeleteSlice(m map[string]any, key string, vals []string) {

@@ -57,6 +57,18 @@ const (
 	ModeDeny
 )
 
+func parseRuleMode(s string) (RuleMode, error) {
+	switch s {
+	case "allow":
+		return ModeAllow, nil
+	case "ask":
+		return ModeAsk, nil
+	case "deny":
+		return ModeDeny, nil
+	}
+	return ModeAllow, fmt.Errorf("invalid value %q: expected allow, ask, or deny", s)
+}
+
 // CommandRule represents a command allow, ask, or deny rule.
 type CommandRule struct {
 	Mode  RuleMode
@@ -107,7 +119,7 @@ type IR struct {
 	Nets         []NetRule
 	Trusted      []TrustedRule
 	MCP          []MCPRule
-	WebSearch    *RuleMode
+	WebSearch    []RuleMode
 	BrowserRules []BrowserRule
 	Sandbox      SandboxConfig
 	Diagnostics  []Diagnostic
@@ -131,65 +143,54 @@ func ExtractIR(cfg *Config) (*IR, error) {
 	if err := ir.extractActionList(&cfg.Config, cfg.Allow, ModeAllow, applied); err != nil {
 		return nil, err
 	}
-	if err := ir.extractMCPConfig(cfg.MCP); err != nil {
+	if err := cfg.MCP.forEach(ir.addMCPRule); err != nil {
 		return nil, err
 	}
-	ir.extractWebConfig(cfg.Web)
+	if err := ir.extractWebConfig(cfg.Web); err != nil {
+		return nil, err
+	}
 	ir.Sandbox = cfg.Sandbox
 	return ir, nil
 }
 
-func (ir *IR) extractWebConfig(cfg WebConfig) {
-	switch cfg.Search {
-	case "allow":
-		m := ModeAllow
-		ir.WebSearch = &m
-	case "ask":
-		m := ModeAsk
-		ir.WebSearch = &m
-	case "deny":
-		m := ModeDeny
-		ir.WebSearch = &m
+func (ir *IR) extractWebConfig(cfg WebConfig) error {
+	if cfg.Search != "" {
+		mode, err := parseRuleMode(cfg.Search)
+		if err != nil {
+			return fmt.Errorf("web.search: %w", err)
+		}
+		ir.WebSearch = append(ir.WebSearch, mode)
 	}
-	for _, entry := range []struct {
-		kind string
-		acl  WebACLConfig
-	}{
-		{"execute_url", cfg.ExecuteURL},
-		{"download_url", cfg.DownloadURL},
-	} {
-		for _, item := range entry.acl.Deny {
-			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeDeny, Kind: entry.kind, Target: strings.TrimSpace(item)})
-		}
-		for _, item := range entry.acl.Ask {
-			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeAsk, Kind: entry.kind, Target: strings.TrimSpace(item)})
-		}
-		for _, item := range entry.acl.Allow {
-			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: ModeAllow, Kind: entry.kind, Target: strings.TrimSpace(item)})
-		}
-	}
-}
-
-func (ir *IR) extractMCPConfig(cfg MCPConfig) error {
-	for _, entry := range []struct {
-		mode  RuleMode
-		items []string
-	}{
-		{ModeDeny, cfg.Deny},
-		{ModeAsk, cfg.Ask},
-		{ModeAllow, cfg.Allow},
-	} {
-		for _, raw := range entry.items {
-			srv, tl, err := parseMCPSpec(raw)
-			if err != nil {
-				return err
-			}
-			ir.MCP = append(ir.MCP, MCPRule{Mode: entry.mode, Server: srv, Tool: tl})
+	for _, acl := range cfg.browserACLs() {
+		err := acl.rules.forEach(func(mode RuleMode, item string) error {
+			ir.addBrowserRules(mode, acl.kind, item)
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+func (ir *IR) addBrowserRules(mode RuleMode, kind string, targets ...string) {
+	for _, t := range targets {
+		ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: mode, Kind: kind, Target: strings.TrimSpace(t)})
+	}
+}
+
+func (ir *IR) addMCPRule(mode RuleMode, spec string) error {
+	srv, tl, err := parseMCPSpec(spec)
+	if err != nil {
+		return err
+	}
+	ir.MCP = append(ir.MCP, MCPRule{Mode: mode, Server: srv, Tool: tl})
+	return nil
+}
+
+// extractActionList extracts the rules for actions. applied contains the
+// permission sets to be added to them; as for permissions.Config, 'all' refers
+// to every allow action and hence applied is nil for ask actions.
 func (ir *IR) extractActionList(cfg *permissions.Config, actions []permissions.ActionSpec, mode RuleMode, applied map[string][]string) error {
 	for _, a := range actions {
 		src := a.NameOrMatch()
@@ -199,12 +200,10 @@ func (ir *IR) extractActionList(cfg *permissions.Config, actions []permissions.A
 			Match: a.Match,
 		})
 		var exprs []string
-		if a.Name != "" && applied != nil {
+		if a.Name != "" {
 			exprs = append(exprs, applied[a.Name]...)
 		}
-		if applied != nil {
-			exprs = append(exprs, applied[permissions.AllActions]...)
-		}
+		exprs = append(exprs, applied[permissions.AllActions]...)
 		exprs = append(exprs, a.Permissions...)
 
 		if err := ir.expandExprs(cfg, src, mode, exprs, make(map[string]bool)); err != nil {
@@ -271,19 +270,13 @@ func (ir *IR) handleExpr(cfg *permissions.Config, src string, baseMode RuleMode,
 			ir.Nets = append(ir.Nets, NetRule{Mode: mode, Kind: "net_connect", Value: a})
 		}
 	case "trusted_workspace":
-		for _, a := range ex.args {
-			ir.Trusted = append(ir.Trusted, TrustedRule{Deny: ex.deny, Path: a})
-		}
+		ir.handleTrustedWorkspace(src, baseMode, raw, ex)
 	case "mcp":
 		return ir.handleMCPExpr(effectiveMode(baseMode, ex.deny), ex.args)
 	case "web_search":
-		mode := effectiveMode(baseMode, ex.deny)
-		ir.WebSearch = &mode
+		ir.WebSearch = append(ir.WebSearch, effectiveMode(baseMode, ex.deny))
 	case "execute_url", "download_url":
-		mode := effectiveMode(baseMode, ex.deny)
-		for _, a := range ex.args {
-			ir.BrowserRules = append(ir.BrowserRules, BrowserRule{Mode: mode, Kind: ex.name, Target: strings.TrimSpace(a)})
-		}
+		ir.addBrowserRules(effectiveMode(baseMode, ex.deny), ex.name, ex.args...)
 	default:
 		ir.Diagnostics = append(ir.Diagnostics, Diagnostic{
 			Source: src,
@@ -294,13 +287,25 @@ func (ir *IR) handleExpr(cfg *permissions.Config, src string, baseMode RuleMode,
 	return nil
 }
 
+func (ir *IR) handleTrustedWorkspace(src string, baseMode RuleMode, raw string, ex parsedExpr) {
+	if baseMode == ModeAsk && !ex.deny {
+		ir.Diagnostics = append(ir.Diagnostics, Diagnostic{
+			Source: src,
+			Expr:   raw,
+			Reason: "trusted_workspace cannot be used in an ask rule",
+		})
+		return
+	}
+	for _, a := range ex.args {
+		ir.Trusted = append(ir.Trusted, TrustedRule{Deny: ex.deny, Path: a})
+	}
+}
+
 func (ir *IR) handleMCPExpr(mode RuleMode, args []string) error {
 	for _, a := range args {
-		srv, tl, err := parseMCPSpec(a)
-		if err != nil {
+		if err := ir.addMCPRule(mode, a); err != nil {
 			return err
 		}
-		ir.MCP = append(ir.MCP, MCPRule{Mode: mode, Server: srv, Tool: tl})
 	}
 	return nil
 }

@@ -19,3 +19,4 @@ jobs:
       #  [ "macos-latest" ]
       go-versions: |
         [ "1.27.x" ]
+      with-agents: true

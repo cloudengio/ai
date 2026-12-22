@@ -1,9 +1,5 @@
 permissions:
   git-dirs:
-    - read_glob('${home}/.shellprofiles/**')
-    - write_glob('${home}/.shellprofiles/**')
-    - read_glob('${cos}/**')
-    - write_glob('${cos}/**')
     - read_glob(${repos}) # unquoted so ${repos} expands as separate args
     - write_glob(${repos})
 

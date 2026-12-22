@@ -17,70 +17,44 @@ import (
 	"cloudeng.io/file/localfs"
 )
 
-// MCPConfig defines allow, ask, and deny MCP server/tool rules.
-type MCPConfig struct {
+// RuleLists defines allow, ask, and deny entries.
+type RuleLists struct {
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Ask   []string `yaml:"ask,omitempty" json:"ask,omitempty"`
 	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
 }
 
-// WebACLConfig defines allow, ask, and deny target lists for browser URL rules.
-type WebACLConfig struct {
-	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
-	Ask   []string `yaml:"ask,omitempty" json:"ask,omitempty"`
-	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
+// forEach calls fn for every entry, stopping at the first error.
+func (r RuleLists) forEach(fn func(mode RuleMode, item string) error) error {
+	for _, l := range []struct {
+		mode  RuleMode
+		items []string
+	}{
+		{ModeDeny, r.Deny},
+		{ModeAsk, r.Ask},
+		{ModeAllow, r.Allow},
+	} {
+		for _, item := range l.items {
+			if err := fn(l.mode, item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // WebConfig defines Claude WebSearch and agy browser subagent URL rules.
 type WebConfig struct {
-	Search      string       `yaml:"search,omitempty" json:"search,omitempty"`
-	ExecuteURL  WebACLConfig `yaml:"execute_url,omitempty" json:"execute_url,omitempty"`
-	DownloadURL WebACLConfig `yaml:"download_url,omitempty" json:"download_url,omitempty"`
-}
-
-// SandboxFilesystemConfig defines OS-level filesystem rules for Claude's Bash sandbox.
-type SandboxFilesystemConfig struct {
-	AllowRead  []string `yaml:"allow_read,omitempty" json:"allowRead,omitempty"`
-	DenyRead   []string `yaml:"deny_read,omitempty" json:"denyRead,omitempty"`
-	AllowWrite []string `yaml:"allow_write,omitempty" json:"allowWrite,omitempty"`
-	DenyWrite  []string `yaml:"deny_write,omitempty" json:"denyWrite,omitempty"`
-}
-
-// SandboxNetworkConfig defines outbound domain rules for Claude's Bash sandbox.
-type SandboxNetworkConfig struct {
-	AllowedDomains []string `yaml:"allowed_domains,omitempty" json:"allowedDomains,omitempty"`
-}
-
-// SandboxConfig defines sandbox and execution mode settings for Claude and agy.
-type SandboxConfig struct {
-	Enabled                 *bool                   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	FailIfUnavailable       *bool                   `yaml:"fail_if_unavailable,omitempty" json:"failIfUnavailable,omitempty"`
-	ToolPermission          string                  `yaml:"tool_permission,omitempty" json:"toolPermission,omitempty"`
-	AgentMode               string                  `yaml:"agent_mode,omitempty" json:"agentMode,omitempty"`
-	AllowNonWorkspaceAccess *bool                   `yaml:"allow_non_workspace_access,omitempty" json:"allowNonWorkspaceAccess,omitempty"`
-	Filesystem              SandboxFilesystemConfig `yaml:"filesystem,omitempty" json:"filesystem,omitempty"`
-	Network                 SandboxNetworkConfig    `yaml:"network,omitempty" json:"network,omitempty"`
-}
-
-// Empty reports whether no sandbox fields are set.
-func (s SandboxConfig) Empty() bool {
-	return s.Enabled == nil &&
-		s.FailIfUnavailable == nil &&
-		s.ToolPermission == "" &&
-		s.AgentMode == "" &&
-		s.AllowNonWorkspaceAccess == nil &&
-		len(s.Filesystem.AllowRead) == 0 &&
-		len(s.Filesystem.DenyRead) == 0 &&
-		len(s.Filesystem.AllowWrite) == 0 &&
-		len(s.Filesystem.DenyWrite) == 0 &&
-		len(s.Network.AllowedDomains) == 0
+	Search      string    `yaml:"search,omitempty" json:"search,omitempty"`
+	ExecuteURL  RuleLists `yaml:"execute_url,omitempty" json:"execute_url,omitempty"`
+	DownloadURL RuleLists `yaml:"download_url,omitempty" json:"download_url,omitempty"`
 }
 
 // Config extends permissions.Config with ask, mcp, web, and sandbox blocks.
 type Config struct {
 	permissions.Config `yaml:",inline"`
 	Ask                []permissions.ActionSpec `yaml:"ask,omitempty" json:"ask,omitempty"`
-	MCP                MCPConfig                `yaml:"mcp,omitempty" json:"mcp,omitempty"`
+	MCP                RuleLists                `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Web                WebConfig                `yaml:"web,omitempty" json:"web,omitempty"`
 	Sandbox            SandboxConfig            `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 }
@@ -114,7 +88,7 @@ func Load(ctx context.Context, files []string, opts LoadOptions) (*Config, error
 		cmdyaml.WithAppendSequences(),
 	}
 	if len(opts.BuiltinYAML) > 0 {
-		const builtinName = "builtin.yaml"
+		const builtinName = "<builtin>" // cannot be confused with a file argument
 		yamlOpts = append(yamlOpts, cmdyaml.WithFS(&builtinFS{
 			T:    localfs.New(),
 			name: builtinName,
@@ -174,15 +148,6 @@ func validateConfig(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	return validateSandboxConfig(cfg.Sandbox)
-}
-
-func validateSandboxConfig(cfg SandboxConfig) error {
-	switch cfg.ToolPermission {
-	case "", "request-review", "proceed-in-sandbox", "always-proceed":
-	default:
-		return fmt.Errorf("sandbox.tool_permission: invalid value %q: expected request-review, proceed-in-sandbox, or always-proceed", cfg.ToolPermission)
-	}
-	return nil
 }
 
 func formatListArgs(vals []string) string {
@@ -266,29 +231,52 @@ func (p *browserURLPerm) Args(args ...string) error {
 		return fmt.Errorf("%s: requires at least one domain or URL prefix", p.fn)
 	}
 	for _, a := range args {
-		if strings.TrimSpace(a) == "" {
-			return fmt.Errorf("%s: empty target", p.fn)
+		if err := validateBrowserTarget(a); err != nil {
+			return fmt.Errorf("%s: %w", p.fn, err)
 		}
 	}
 	return nil
 }
 
-func validateWebConfig(cfg WebConfig) error {
-	switch cfg.Search {
-	case "", "allow", "ask", "deny":
+// validateBrowserTarget accepts "*", a domain rule or an absolute URL prefix that
+// cannot match any other host.
+func validateBrowserTarget(raw string) error {
+	t := strings.TrimSpace(raw)
+	switch {
+	case t == "*":
+		return nil
+	case strings.Contains(t, "://"):
+		return permissions.URLACLConfig{AllowPrefixes: []string{t}}.Validate()
 	default:
-		return fmt.Errorf("web.search: invalid value %q: expected allow, ask, or deny", cfg.Search)
+		return permissions.DomainACLConfig{Allow: []string{t}}.Validate()
 	}
-	for name, acl := range map[string]WebACLConfig{
-		"web.execute_url":  cfg.ExecuteURL,
-		"web.download_url": cfg.DownloadURL,
-	} {
-		for _, list := range [][]string{acl.Allow, acl.Ask, acl.Deny} {
-			for _, item := range list {
-				if strings.TrimSpace(item) == "" {
-					return fmt.Errorf("%s: empty target", name)
-				}
-			}
+}
+
+// browserACL is the configuration for one of agy's browser permissions.
+type browserACL struct {
+	kind  string
+	rules RuleLists
+}
+
+func (c WebConfig) browserACLs() []browserACL {
+	return []browserACL{
+		{"execute_url", c.ExecuteURL},
+		{"download_url", c.DownloadURL},
+	}
+}
+
+func validateWebConfig(cfg WebConfig) error {
+	if cfg.Search != "" {
+		if _, err := parseRuleMode(cfg.Search); err != nil {
+			return fmt.Errorf("web.search: %w", err)
+		}
+	}
+	for _, acl := range cfg.browserACLs() {
+		err := acl.rules.forEach(func(_ RuleMode, item string) error {
+			return validateBrowserTarget(item)
+		})
+		if err != nil {
+			return fmt.Errorf("web.%s: %w", acl.kind, err)
 		}
 	}
 	return nil
@@ -309,15 +297,11 @@ func (*mcpPerm) Args(args ...string) error {
 	return nil
 }
 
-func validateMCPConfig(cfg MCPConfig) error {
-	for _, list := range [][]string{cfg.Allow, cfg.Ask, cfg.Deny} {
-		for _, item := range list {
-			if _, _, err := parseMCPSpec(item); err != nil {
-				return fmt.Errorf("mcp: %w", err)
-			}
-		}
-	}
-	return nil
+func validateMCPConfig(cfg RuleLists) error {
+	return cfg.forEach(func(_ RuleMode, item string) error {
+		_, _, err := parseMCPSpec(item)
+		return err
+	})
 }
 
 func parseMCPSpec(raw string) (server, tool string, err error) {
@@ -332,6 +316,7 @@ func parseMCPSpec(raw string) (server, tool string, err error) {
 	if !hasSlash {
 		return s, "*", nil
 	}
+	srv, tl = strings.TrimSpace(srv), strings.TrimSpace(tl)
 	if srv == "" || tl == "" || strings.Contains(tl, "/") {
 		return "", "", fmt.Errorf("mcp: invalid server/tool specification %q", raw)
 	}
