@@ -17,6 +17,48 @@ import (
 	"cloudeng.io/file/localfs"
 )
 
+// RuleLists defines allow, ask, and deny entries.
+type RuleLists struct {
+	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Ask   []string `yaml:"ask,omitempty" json:"ask,omitempty"`
+	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
+}
+
+// forEach calls fn for every entry, stopping at the first error.
+func (r RuleLists) forEach(fn func(mode RuleMode, item string) error) error {
+	for _, l := range []struct {
+		mode  RuleMode
+		items []string
+	}{
+		{ModeDeny, r.Deny},
+		{ModeAsk, r.Ask},
+		{ModeAllow, r.Allow},
+	} {
+		for _, item := range l.items {
+			if err := fn(l.mode, item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// WebConfig defines Claude WebSearch and agy browser subagent URL rules.
+type WebConfig struct {
+	Search      string    `yaml:"search,omitempty" json:"search,omitempty"`
+	ExecuteURL  RuleLists `yaml:"execute_url,omitempty" json:"execute_url,omitempty"`
+	DownloadURL RuleLists `yaml:"download_url,omitempty" json:"download_url,omitempty"`
+}
+
+// Config extends permissions.Config with ask, mcp, web, and sandbox blocks.
+type Config struct {
+	permissions.Config `yaml:",inline"`
+	Ask                []permissions.ActionSpec `yaml:"ask,omitempty" json:"ask,omitempty"`
+	MCP                RuleLists                `yaml:"mcp,omitempty" json:"mcp,omitempty"`
+	Web                WebConfig                `yaml:"web,omitempty" json:"web,omitempty"`
+	Sandbox            SandboxConfig            `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+}
+
 // LoadOptions configures YAML loading and variable expansion.
 type LoadOptions struct {
 	ExpandEnv   bool
@@ -38,15 +80,15 @@ func (b *builtinFS) ReadFileCtx(ctx context.Context, name string) ([]byte, error
 	return b.T.ReadFileCtx(ctx, name)
 }
 
-// Load parses one or more cmdutil/permissions YAML files and validates the
-// resulting Config via Config.Compile.
-func Load(ctx context.Context, files []string, opts LoadOptions) (*permissions.Config, error) {
+// Load parses one or more cmdutil/permissions YAML files (plus optional ask
+// blocks) and validates them via Config.Compile.
+func Load(ctx context.Context, files []string, opts LoadOptions) (*Config, error) {
 	yamlOpts := []cmdyaml.Option{
 		cmdyaml.WithYAMLVariables("variables"),
 		cmdyaml.WithAppendSequences(),
 	}
 	if len(opts.BuiltinYAML) > 0 {
-		const builtinName = "builtin.yaml"
+		const builtinName = "<builtin>" // cannot be confused with a file argument
 		yamlOpts = append(yamlOpts, cmdyaml.WithFS(&builtinFS{
 			T:    localfs.New(),
 			name: builtinName,
@@ -73,14 +115,39 @@ func Load(ctx context.Context, files []string, opts LoadOptions) (*permissions.C
 			return ""
 		}))
 	}
-	cfg, err := permissions.ParseYAMLFiles(ctx, files, yamlOpts...)
-	if err != nil {
+	var cfg Config
+	p := cmdyaml.NewParser(append([]cmdyaml.Option{cmdyaml.WithStrictFields(true)}, yamlOpts...)...)
+	if err := p.ParseFiles(ctx, &cfg, files...); err != nil {
 		return nil, err
 	}
-	if _, err := cfg.Compile(ctx, permissions.DefaultRegistry(), validationRegistry(), permissions.AccessFuncs()); err != nil {
+	if err := validateConfig(ctx, &cfg); err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	return &cfg, nil
+}
+
+func validateConfig(ctx context.Context, cfg *Config) error {
+	regs := []*permissions.Registry{permissions.DefaultRegistry(), validationRegistry(), permissions.AccessFuncs()}
+	if _, err := cfg.Compile(ctx, regs...); err != nil {
+		return err
+	}
+	if len(cfg.Ask) > 0 {
+		askCfg := permissions.Config{
+			Permissions: cfg.Permissions,
+			Network:     cfg.Network,
+			Allow:       cfg.Ask,
+		}
+		if _, err := askCfg.Compile(ctx, regs...); err != nil {
+			return fmt.Errorf("ask: %w", err)
+		}
+	}
+	if err := validateMCPConfig(cfg.MCP); err != nil {
+		return err
+	}
+	if err := validateWebConfig(cfg.Web); err != nil {
+		return err
+	}
+	return validateSandboxConfig(cfg.Sandbox)
 }
 
 func formatListArgs(vals []string) string {
@@ -129,7 +196,131 @@ func validationRegistry() *permissions.Registry {
 	permissions.Register(reg, "trusted_workspace", func(context.Context, ...any) (*trustedWorkspacePerm, error) {
 		return &trustedWorkspacePerm{}, nil
 	})
+	permissions.Register(reg, "mcp", func(context.Context, ...any) (*mcpPerm, error) {
+		return &mcpPerm{}, nil
+	})
+	permissions.Register(reg, "web_search", func(context.Context, ...any) (*webSearchPerm, error) {
+		return &webSearchPerm{}, nil
+	})
+	permissions.Register(reg, "execute_url", func(context.Context, ...any) (*browserURLPerm, error) {
+		return &browserURLPerm{fn: "execute_url"}, nil
+	})
+	permissions.Register(reg, "download_url", func(context.Context, ...any) (*browserURLPerm, error) {
+		return &browserURLPerm{fn: "download_url"}, nil
+	})
 	return reg
+}
+
+type webSearchPerm struct{}
+
+func (*webSearchPerm) Kind() string { return "web-search" }
+func (*webSearchPerm) Args(args ...string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("web_search: takes no arguments")
+	}
+	return nil
+}
+
+type browserURLPerm struct {
+	fn string
+}
+
+func (p *browserURLPerm) Kind() string { return p.fn }
+func (p *browserURLPerm) Args(args ...string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%s: requires at least one domain or URL prefix", p.fn)
+	}
+	for _, a := range args {
+		if err := validateBrowserTarget(a); err != nil {
+			return fmt.Errorf("%s: %w", p.fn, err)
+		}
+	}
+	return nil
+}
+
+// validateBrowserTarget accepts "*", a domain rule or an absolute URL prefix that
+// cannot match any other host.
+func validateBrowserTarget(raw string) error {
+	t := strings.TrimSpace(raw)
+	switch {
+	case t == "*":
+		return nil
+	case strings.Contains(t, "://"):
+		return permissions.URLACLConfig{AllowPrefixes: []string{t}}.Validate()
+	default:
+		return permissions.DomainACLConfig{Allow: []string{t}}.Validate()
+	}
+}
+
+// browserACL is the configuration for one of agy's browser permissions.
+type browserACL struct {
+	kind  string
+	rules RuleLists
+}
+
+func (c WebConfig) browserACLs() []browserACL {
+	return []browserACL{
+		{"execute_url", c.ExecuteURL},
+		{"download_url", c.DownloadURL},
+	}
+}
+
+func validateWebConfig(cfg WebConfig) error {
+	if cfg.Search != "" {
+		if _, err := parseRuleMode(cfg.Search); err != nil {
+			return fmt.Errorf("web.search: %w", err)
+		}
+	}
+	for _, acl := range cfg.browserACLs() {
+		err := acl.rules.forEach(func(_ RuleMode, item string) error {
+			return validateBrowserTarget(item)
+		})
+		if err != nil {
+			return fmt.Errorf("web.%s: %w", acl.kind, err)
+		}
+	}
+	return nil
+}
+
+type mcpPerm struct{}
+
+func (*mcpPerm) Kind() string { return "mcp" }
+func (*mcpPerm) Args(args ...string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("mcp: requires at least one server/tool pattern")
+	}
+	for _, a := range args {
+		if _, _, err := parseMCPSpec(a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMCPConfig(cfg RuleLists) error {
+	return cfg.forEach(func(_ RuleMode, item string) error {
+		_, _, err := parseMCPSpec(item)
+		return err
+	})
+}
+
+func parseMCPSpec(raw string) (server, tool string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", fmt.Errorf("mcp: empty server/tool specification")
+	}
+	if s == "*" || s == "*/*" {
+		return "*", "*", nil
+	}
+	srv, tl, hasSlash := strings.Cut(s, "/")
+	if !hasSlash {
+		return s, "*", nil
+	}
+	srv, tl = strings.TrimSpace(srv), strings.TrimSpace(tl)
+	if srv == "" || tl == "" || strings.Contains(tl, "/") {
+		return "", "", fmt.Errorf("mcp: invalid server/tool specification %q", raw)
+	}
+	return srv, tl, nil
 }
 
 type trustedWorkspacePerm struct{}

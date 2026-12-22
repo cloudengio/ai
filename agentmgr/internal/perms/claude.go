@@ -28,10 +28,42 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 			})
 			continue
 		}
-		out.add(c.Deny, rule)
+		out.add(c.Mode, rule)
 	}
 
-	for _, f := range ir.Files {
+	diags = append(diags, translateClaudeFiles(ir.Files, out)...)
+	diags = append(diags, translateClaudeNets(ir.Nets, out)...)
+	diags = append(diags, translateClaudeMCP(ir.MCP, out)...)
+
+	for _, mode := range ir.WebSearch {
+		out.add(mode, "WebSearch")
+	}
+	for _, b := range ir.BrowserRules {
+		diags = append(diags, Diagnostic{
+			Source: b.Kind,
+			Expr:   b.Target,
+			Reason: fmt.Sprintf("%s is only supported for agy", b.Kind),
+		})
+	}
+
+	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
+		return nil, err
+	}
+	out.Sandbox = ir.Sandbox.Claude.settings()
+	if policy != UnsupportedIgnore {
+		warnSandboxWritePaths(ir.Sandbox.Claude.Filesystem, warnOut)
+	}
+
+	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
+		return nil, err
+	}
+	out.finalize()
+	return out, nil
+}
+
+func translateClaudeFiles(files []FileRule, out *AgentPermissions) []Diagnostic {
+	var diags []Diagnostic
+	for _, f := range files {
 		if f.IsRegex {
 			diags = append(diags, Diagnostic{
 				Source: f.Op + "_regex",
@@ -43,25 +75,44 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 		p := claudeFilePath(f.Pattern)
 		switch f.Op {
 		case "read":
-			out.add(f.Deny, fmt.Sprintf("Read(%s)", p))
+			out.add(f.Mode, fmt.Sprintf("Read(%s)", p))
 		case "write":
-			out.add(f.Deny, fmt.Sprintf("Edit(%s)", p))
+			out.add(f.Mode, fmt.Sprintf("Edit(%s)", p))
 		case "exec":
-			out.add(f.Deny, fmt.Sprintf("Bash(%s)", claudeExecPattern(f.Pattern)))
+			out.add(f.Mode, fmt.Sprintf("Bash(%s)", claudeExecPattern(f.Pattern)))
 		}
 	}
+	return diags
+}
 
-	for _, n := range ir.Nets {
+func translateClaudeMCP(rules []MCPRule, out *AgentPermissions) []Diagnostic {
+	var diags []Diagnostic
+	for _, m := range rules {
+		if m.Mode == ModeAllow && strings.Contains(m.Server, "*") {
+			diags = append(diags, Diagnostic{
+				Source: "mcp",
+				Expr:   fmt.Sprintf("%s/%s", m.Server, m.Tool),
+				Reason: "Claude Code does not support wildcards in the MCP server names of allow rules",
+			})
+			continue
+		}
+		if m.Server == "*" && m.Tool == "*" {
+			out.add(m.Mode, "mcp__*")
+			continue
+		}
+		out.add(m.Mode, fmt.Sprintf("mcp__%s__%s", m.Server, m.Tool))
+	}
+	return diags
+}
+
+func translateClaudeNets(nets []NetRule, out *AgentPermissions) []Diagnostic {
+	var diags []Diagnostic
+	for _, n := range nets {
 		switch n.Kind {
 		case "domain":
-			host := strings.TrimPrefix(strings.TrimPrefix(n.Value, "*."), ".")
-			out.add(n.Deny, fmt.Sprintf("WebFetch(domain:%s)", host))
-		case "url_prefix":
-			pat := n.Value
-			if !strings.HasSuffix(pat, "*") {
-				pat += "*"
+			for _, d := range claudeDomains(n.Value) {
+				out.add(n.Mode, fmt.Sprintf("WebFetch(domain:%s)", d))
 			}
-			out.add(n.Deny, fmt.Sprintf("WebFetch(%s)", pat))
 		default:
 			diags = append(diags, Diagnostic{
 				Source: "network",
@@ -70,16 +121,17 @@ func TranslateClaude(ir *IR, policy UnsupportedPolicy, warnOut io.Writer) (*Agen
 			})
 		}
 	}
+	return diags
+}
 
-	if err := translateTrustedWorkspaces(ir.Trusted, out); err != nil {
-		return nil, err
+// claudeDomains returns the Claude domain patterns for a domain rule. Claude
+// supports exact hosts and "*.host", which matches subdomains only, so that the
+// ".host" form, which matches both, requires two patterns.
+func claudeDomains(d string) []string {
+	if base, ok := strings.CutPrefix(d, "."); ok {
+		return []string{base, "*." + base}
 	}
-
-	if err := reportDiagnostics(diags, policy, warnOut); err != nil {
-		return nil, err
-	}
-	out.finalize()
-	return out, nil
+	return []string{d}
 }
 
 func claudeFilePath(p string) string {
@@ -96,73 +148,28 @@ func claudeExecPattern(p string) string {
 	return p
 }
 
+// matchToClaudeBash converts a command match to a Claude Bash rule, where
+// "prog args *" also matches "prog args" alone and "prog arg*" matches any
+// command that starts with "prog arg".
 func matchToClaudeBash(m permissions.ActionMatch) (string, error) {
-	if m.Program != "" || m.Args != nil {
-		prog, hasMeta := unescapeRegexLiterals(strings.TrimSuffix(strings.TrimPrefix(m.Program, "^"), "$"))
-		if hasMeta || prog == "" {
-			return "", fmt.Errorf("cannot translate program regex %q to Claude Bash glob", m.Program)
-		}
-		parts := []string{prog}
-		for _, a := range m.Args {
-			arg, meta := unescapeRegexLiterals(strings.TrimSuffix(strings.TrimPrefix(a, "^"), "$"))
-			if meta {
-				return "", fmt.Errorf("cannot translate arg regex %q to Claude Bash glob", a)
-			}
-			parts = append(parts, arg)
-		}
-		if m.Args == nil {
-			parts = append(parts, "*")
-		}
-		return fmt.Sprintf("Bash(%s)", strings.Join(parts, " ")), nil
-	}
-	glob, err := regexToClaudeBashGlob(m.Command)
+	cmd, err := parseActionMatch(m)
 	if err != nil {
 		return "", err
 	}
+	words := make([]string, len(cmd.words))
+	for i, w := range cmd.words {
+		if !w.isLit || strings.ContainsAny(w.lit, "*") {
+			return "", fmt.Errorf("cannot translate %q to a Claude Bash glob since it is not a literal", w.re)
+		}
+		words[i] = w.lit
+	}
+	glob := strings.Join(words, " ")
+	switch {
+	case cmd.exact:
+	case cmd.partial:
+		glob += "*"
+	default:
+		glob += " *"
+	}
 	return fmt.Sprintf("Bash(%s)", glob), nil
-}
-
-// regexToClaudeBashGlob converts common anchored command regexes into Claude
-// Bash(...) glob patterns.
-func regexToClaudeBashGlob(re string) (string, error) {
-	s := strings.TrimSpace(re)
-	if s == "" {
-		return "", fmt.Errorf("empty command match")
-	}
-	s = strings.TrimPrefix(s, "^")
-
-	wildcard := false
-	for _, suffix := range []string{`(\s+.*)?$`, `(\s+.*)?`, `\s+.*$`, `\s+.*`, `\b$`, `\b`} {
-		if strings.HasSuffix(s, suffix) {
-			s = strings.TrimSuffix(s, suffix)
-			wildcard = true
-			break
-		}
-	}
-	if !wildcard && strings.HasSuffix(s, ".*$") {
-		s = strings.TrimSuffix(s, ".*$")
-		wildcard = true
-	} else if !wildcard && strings.HasSuffix(s, ".*") {
-		s = strings.TrimSuffix(s, ".*")
-		wildcard = true
-	}
-	s = strings.TrimSuffix(s, "$")
-	s = strings.ReplaceAll(s, `\s+`, " ")
-	s = strings.ReplaceAll(s, `\s*`, " ")
-
-	lit, hasMeta := unescapeRegexLiterals(s)
-	if hasMeta {
-		return "", fmt.Errorf("cannot losslessly translate regex %q to Claude Bash glob", re)
-	}
-	lit = strings.TrimSpace(lit)
-	if lit == "" {
-		if wildcard {
-			return "*", nil
-		}
-		return "", fmt.Errorf("cannot translate regex %q to empty Claude Bash glob", re)
-	}
-	if wildcard {
-		return lit + " *", nil
-	}
-	return lit, nil
 }

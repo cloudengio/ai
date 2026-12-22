@@ -12,12 +12,13 @@ import (
 
 // ShowScopeEntry holds the permissions loaded from a single config scope.
 type ShowScopeEntry struct {
-	Path              string   `json:"path"`
-	Exists            bool     `json:"exists"`
-	Allow             []string `json:"allow,omitempty"`
-	Ask               []string `json:"ask,omitempty"`
-	Deny              []string `json:"deny,omitempty"`
-	TrustedWorkspaces []string `json:"trustedWorkspaces,omitempty"`
+	Path              string          `json:"path"`
+	Exists            bool            `json:"exists"`
+	Allow             []string        `json:"allow,omitempty"`
+	Ask               []string        `json:"ask,omitempty"`
+	Deny              []string        `json:"deny,omitempty"`
+	TrustedWorkspaces []string        `json:"trustedWorkspaces,omitempty"`
+	Sandbox           SandboxSettings `json:"sandbox,omitempty"`
 }
 
 // ShowResult holds the global and/or local permissions for display.
@@ -26,8 +27,9 @@ type ShowResult struct {
 	Local  *ShowScopeEntry `json:"local,omitempty"`
 }
 
-// LoadShowScope loads a settings file and extracts its permission lists.
-func LoadShowScope(path string) (*ShowScopeEntry, error) {
+// LoadShowScope loads a settings file for agent and extracts its permission lists
+// and sandbox settings.
+func LoadShowScope(agent, path string) (*ShowScopeEntry, error) {
 	doc, exists, err := LoadSettings(path)
 	if err != nil {
 		return nil, err
@@ -40,6 +42,10 @@ func LoadShowScope(path string) (*ShowScopeEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	sandbox, err := doc.ExtractSandbox(agent)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return &ShowScopeEntry{
 		Path:              path,
 		Exists:            exists,
@@ -47,6 +53,7 @@ func LoadShowScope(path string) (*ShowScopeEntry, error) {
 		Ask:               ask,
 		Deny:              deny,
 		TrustedWorkspaces: trusted,
+		Sandbox:           sandbox,
 	}, nil
 }
 
@@ -60,7 +67,7 @@ func (r *ShowResult) FormatText(w io.Writer) error {
 		return err
 	}
 	hasRules := false
-	for _, kind := range []string{"allow", "ask", "deny", "trustedWorkspaces"} {
+	for _, kind := range []string{"allow", "ask", "deny", "trustedWorkspaces", "sandbox"} {
 		entries := r.taggedEntries(kind)
 		if len(entries) == 0 {
 			continue
@@ -115,6 +122,8 @@ func (r *ShowResult) taggedEntries(kind string) []taggedRule {
 			rules = entry.Deny
 		case "trustedWorkspaces":
 			rules = entry.TrustedWorkspaces
+		case "sandbox":
+			rules = entry.Sandbox.Entries()
 		}
 		for _, rule := range rules {
 			out = append(out, taggedRule{scope: scope, rule: rule})
@@ -140,8 +149,10 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 		items []string
 	}{
 		{"allow", generated.Allow},
+		{"ask", generated.Ask},
 		{"deny", generated.Deny},
 		{"trustedWorkspaces", generated.TrustedWorkspaces},
+		{"sandbox", generated.Sandbox.Entries()},
 	} {
 		if len(section.items) == 0 {
 			continue
@@ -167,9 +178,12 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 // settings.json format.
 func FormatGeneratedJSON(w io.Writer, agent string, generated *AgentPermissions) error {
 	doc := &SettingsDoc{root: map[string]any{}}
-	doc.SetPermissions(generated.Allow, nil, generated.Deny)
+	doc.SetPermissions(generated.Allow, generated.Ask, generated.Deny)
 	if agent == "agy" && len(generated.TrustedWorkspaces) > 0 {
 		doc.SetTrustedWorkspaces(generated.TrustedWorkspaces)
+	}
+	if err := ApplySandbox(doc, nil, generated, true, ConflictDenyWins, nil); err != nil {
+		return err
 	}
 	b, err := doc.MarshalIndent()
 	if err != nil {

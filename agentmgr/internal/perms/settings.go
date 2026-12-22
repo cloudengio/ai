@@ -106,19 +106,20 @@ func (d *SettingsDoc) ExtractPermissions() (allow, ask, deny []string, err error
 	if !ok {
 		return nil, nil, nil, fmt.Errorf("expected permissions to be a JSON object, got %T", rawPerms)
 	}
-	if allow, err = extractStringSlice(pmap, "allow"); err != nil {
+	if allow, err = extractStringSlice(pmap, "allow", "permissions.allow"); err != nil {
 		return nil, nil, nil, err
 	}
-	if ask, err = extractStringSlice(pmap, "ask"); err != nil {
+	if ask, err = extractStringSlice(pmap, "ask", "permissions.ask"); err != nil {
 		return nil, nil, nil, err
 	}
-	if deny, err = extractStringSlice(pmap, "deny"); err != nil {
+	if deny, err = extractStringSlice(pmap, "deny", "permissions.deny"); err != nil {
 		return nil, nil, nil, err
 	}
 	return allow, ask, deny, nil
 }
 
-func extractStringSlice(m map[string]any, key string) ([]string, error) {
+// extractStringSlice returns the strings in m[key], name is used in errors.
+func extractStringSlice(m map[string]any, key, name string) ([]string, error) {
 	raw, ok := m[key]
 	if !ok || raw == nil {
 		return nil, nil
@@ -131,13 +132,13 @@ func extractStringSlice(m map[string]any, key string) ([]string, error) {
 		for i, item := range items {
 			s, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("permissions.%s[%d]: expected string, got %T", key, i, item)
+				return nil, fmt.Errorf("%s[%d]: expected string, got %T", name, i, item)
 			}
 			out = append(out, s)
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("permissions.%s: expected array, got %T", key, raw)
+		return nil, fmt.Errorf("%s: expected array, got %T", name, raw)
 	}
 }
 
@@ -156,7 +157,7 @@ func (d *SettingsDoc) SetPermissions(allow, ask, deny []string) {
 
 // ExtractTrustedWorkspaces returns the top-level trustedWorkspaces list from root.
 func (d *SettingsDoc) ExtractTrustedWorkspaces() ([]string, error) {
-	return extractStringSlice(d.root, "trustedWorkspaces")
+	return extractStringSlice(d.root, "trustedWorkspaces", "trustedWorkspaces")
 }
 
 // SetTrustedWorkspaces updates or removes top-level trustedWorkspaces in root.

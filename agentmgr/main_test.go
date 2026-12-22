@@ -77,7 +77,7 @@ allow:
 		"agy", "permissions", "merge", "--no-builtin-rules", "--dry-run", "--local-only", "--local-target", agyTarget, yamlPath); err != nil {
 		t.Fatalf("agy merge failed: %v", err)
 	}
-	if !strings.Contains(stdout.String(), `"command(git status)"`) || !strings.Contains(stdout.String(), `"sandbox"`) {
+	if !strings.Contains(stdout.String(), `"command(regex:git\\s+status\\z)"`) || !strings.Contains(stdout.String(), `"sandbox"`) {
 		t.Errorf("unexpected agy dry-run output:\n%s", stdout.String())
 	}
 }
@@ -160,7 +160,7 @@ func TestCLIShowYAML(t *testing.T) {
 		"agy", "permissions", "show", "--no-builtin-rules", "--format", "json", yamlPath); err != nil {
 		t.Fatalf("agy show yaml json failed: %v", err)
 	}
-	if !strings.Contains(stdout.String(), `"command(git status)"`) {
+	if !strings.Contains(stdout.String(), `"command(regex:git\\s+status\\z)"`) {
 		t.Errorf("expected translated agy json in show output:\n%s", stdout.String())
 	}
 }
@@ -367,5 +367,35 @@ func TestCLIBuiltinRules(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "Bash(rm -rf *)") || !strings.Contains(stdout.String(), "Bash(git *)") {
 		t.Errorf("expected only extra rules with --no-builtin-rules, got:\n%s", stdout.String())
+	}
+}
+
+func TestCLISandbox(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "sandbox.yaml")
+	local := filepath.Join(dir, "local.json")
+	if err := os.WriteFile(yamlPath, []byte("sandbox:\n  claude:\n    enabled: true\n  agy:\n    enabled: true\n    allow_non_workspace_access: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "agy"} {
+		for _, op := range []string{"merge", "replace"} {
+			if err := os.WriteFile(local, []byte(`{"sandbox":{"enabled":false},"enableTerminalSandbox":false}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(op string) error {
+				var out bytes.Buffer
+				return buildCLI(runnerIO{stdout: &out, stderr: &out}).DispatchWithArgs(t.Context(), "agentmgr",
+					agent, "permissions", op, "--no-builtin-rules", "--local-only", "--local-target", local, yamlPath)
+			}
+			if err := run("analyze"); !errors.Is(err, errDrift) {
+				t.Errorf("%s: expected errDrift before %s, got %v", agent, op, err)
+			}
+			if err := run(op); err != nil {
+				t.Errorf("%s: %s: %v", agent, op, err)
+			}
+			if err := run("analyze"); err != nil {
+				t.Errorf("%s: expected in sync after %s, got %v", agent, op, err)
+			}
+		}
 	}
 }

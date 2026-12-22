@@ -21,3 +21,4 @@ jobs:
       pebble-version: "v2.8.0"
       with-lint: true
       with-govuln: true
+      with-agents: true

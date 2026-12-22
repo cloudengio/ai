@@ -103,7 +103,7 @@ type mergeFlags struct {
 
 type replaceFlags struct {
 	WriteFlags
-	ClearAsk bool `subcmd:"clear-ask,false,clear existing permissions.ask rules instead of preserving them"`
+	ClearAsk bool `subcmd:"clear-ask,false,clear existing permissions.ask rules even if the YAML files have no ask rules to replace them"`
 }
 
 type analyzeFlags struct {
@@ -277,6 +277,9 @@ func runMerge(ctx context.Context, agent string, fv *mergeFlags, args []string, 
 			return err
 		}
 	}
+	if err := perms.ApplySandbox(targetDoc, globalDoc, generated, false, cp, rio.stderr); err != nil {
+		return err
+	}
 	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
 		return err
 	}
@@ -302,6 +305,9 @@ func runReplace(ctx context.Context, agent string, fv *replaceFlags, args []stri
 		if err := perms.ReplaceAgyTrusted(targetDoc, globalDoc, generated); err != nil {
 			return err
 		}
+	}
+	if err := perms.ApplySandbox(targetDoc, globalDoc, generated, true, perms.ConflictDenyWins, rio.stderr); err != nil {
+		return err
 	}
 	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
 		return err
@@ -351,7 +357,7 @@ func writeOrPrint(doc *perms.SettingsDoc, target string, dryRun, backup bool, ou
 
 func loadShowScopes(agent string, sf ScopeFlags, globalPath, localPath string) (globalEntry, localEntry *perms.ShowScopeEntry, err error) {
 	if !sf.LocalOnly {
-		globalEntry, err = perms.LoadShowScope(globalPath)
+		globalEntry, err = perms.LoadShowScope(agent, globalPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -374,7 +380,7 @@ func loadShowScopes(agent string, sf ScopeFlags, globalPath, localPath string) (
 		}
 	}
 	if !sf.GlobalOnly {
-		localEntry, err = perms.LoadShowScope(localPath)
+		localEntry, err = perms.LoadShowScope(agent, localPath)
 		if err != nil {
 			return nil, nil, err
 		}
