@@ -399,3 +399,116 @@ func TestCLISandbox(t *testing.T) {
 		}
 	}
 }
+
+func TestCLISessions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(filepath.Join(claudeDir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "history.jsonl"),
+		[]byte(`{"display":"check dashboard","timestamp":1766000000000,"project":"/tmp/demo","sessionId":"cli-1"}`+"\n"),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+
+	// Default excludes ended sessions.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--format", "json"); err != nil {
+		t.Fatalf("sessions --format json failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), `"lastPrompt": "check dashboard"`) {
+		t.Errorf("expected ended session excluded by default, got:\n%s", stdout.String())
+	}
+
+	// --show-ended includes ended sessions.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--show-ended", "--format", "json"); err != nil {
+		t.Fatalf("sessions --show-ended --format json failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `"lastPrompt": "check dashboard"`) {
+		t.Errorf("expected prompt in JSON output with --show-ended, got:\n%s", stdout.String())
+	}
+
+	// --ended interval implies --show-ended and filters by ended date.
+	// 1766000000000 ms is 2025-12-17T19:33:20Z.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--ended", "2025-12-17..2025-12-18", "--started", "2025-12-17..2025-12-18", "--format", "json"); err != nil {
+		t.Fatalf("sessions --ended/--started failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `"lastPrompt": "check dashboard"`) {
+		t.Errorf("expected session matching --started/--ended, got:\n%s", stdout.String())
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--ended", "2026-01-01..2026-01-02", "--format", "json"); err != nil {
+		t.Fatalf("sessions --ended out of range failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), `"lastPrompt": "check dashboard"`) {
+		t.Errorf("expected no session outside --ended range, got:\n%s", stdout.String())
+	}
+
+	// Text listing with --show-ended and comma-separated --agents.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--show-ended", "--agents", "claude,agy", "--width", "120"); err != nil {
+		t.Fatalf("sessions text failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "check dashboard") {
+		t.Errorf("expected prompt in text output, got:\n%s", stdout.String())
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--show-ended", "--agents", "agy", "--format", "json"); err != nil {
+		t.Fatalf("sessions --agents agy failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), `"lastPrompt": "check dashboard"`) {
+		t.Errorf("expected claude session excluded with --agents agy, got:\n%s", stdout.String())
+	}
+}
+
+func TestCLIWebUIAndJWT(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var stdout, stderr bytes.Buffer
+	newCLI := func() *subcmd.CommandSetYAML {
+		stdout.Reset()
+		stderr.Reset()
+		return buildCLI(runnerIO{stdout: &stdout, stderr: &stderr})
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--agents", "claude,bogus"); err == nil {
+		t.Errorf("expected error for invalid --agents value")
+	}
+
+	// webui validation errors.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "webui", "--listen", "0.0.0.0:8088"); err == nil {
+		t.Errorf("expected error for non-loopback --listen")
+	}
+
+	// jwt create requires either <key-file> or --keychain-item.
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "jwt", "create", "--key-user", "alice", "--key-id", "k1"); err == nil {
+		t.Errorf("expected error when neither <key-file> nor --keychain-item is given")
+	}
+
+	// jwt create defaults to post-quantum ML-DSA-44 without --algorithm.
+	keyPath := filepath.Join(home, "jwt.json")
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "jwt", "create", "--key-user", "alice", "--key-id", "k1", keyPath); err != nil {
+		t.Fatalf("jwt create failed: %v", err)
+	}
+	rawKey, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("expected created key file %s: %v", keyPath, err)
+	}
+	if !strings.Contains(string(rawKey), `"key_id":"k1"`) || !strings.Contains(string(rawKey), `"ML-DSA-44"`) {
+		t.Errorf("unexpected key file contents:\n%s", string(rawKey))
+	}
+
+	// config describe must succeed even if the config file is invalid or missing.
+	badCfg := filepath.Join(home, "bad.yaml")
+	if err := os.WriteFile(badCfg, []byte("not: [valid: yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "--config="+badCfg, "config", "describe"); err != nil {
+		t.Fatalf("config describe failed with bad config: %v", err)
+	}
+}
