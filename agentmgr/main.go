@@ -13,8 +13,10 @@ import (
 	"os"
 	"strings"
 
+	"cloudeng.io/ai/agentmgr/internal/dashboard"
 	"cloudeng.io/ai/agentmgr/internal/perms"
 	"cloudeng.io/cmdutil"
+	"cloudeng.io/cmdutil/cmdconfig"
 	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/cmdutil/subcmd"
 )
@@ -69,6 +71,21 @@ commands:
             summary: Show translated permissions from YAML files or installed agent permissions (--installed)
             arguments:
               - ... - optional cmdutil/permissions YAML files (required unless --installed is set)
+  - name: sessions
+    summary: List active and recent Claude Code and Antigravity sessions
+  - name: webui
+    summary: Serve the authenticated local web dashboard
+  - name: jwt
+    summary: JSON Web Token (JWT) key and authentication commands
+    commands:
+      - name: create
+        summary: Create a new JWT signing key pair (defaults to ML-DSA-44)
+        arguments:
+          - '[key-file] - optional path to write the private key JSON file (or use --keychain-item)'
+      - name: issue
+        summary: Run a one-shot HTTP/HTTPS server to issue a signed JWT cookie
+  {{range subcmdExtension "config"}}{{.}}
+  {{end}}
 `
 
 var errDrift = errors.New("permissions differ")
@@ -127,8 +144,20 @@ func defaultRunnerIO() runnerIO {
 	return runnerIO{stdout: os.Stdout, stderr: os.Stderr}
 }
 
+type GlobalFlags struct {
+	Config cmdconfig.FilesFlag `subcmd:"config,'config.yaml','YAML configuration file, searched in current directory, ~/Library/Application Support/agentmgr on macOS and ~/.config/agentmgr'"`
+}
+
 func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
-	cli := subcmd.MustFromYAML(cmdSpec)
+	var gf GlobalFlags
+	configCmds := cmdconfig.ConfigCommands[dashboard.Config]{Summary: "dashboard configuration options\n"}
+	cli := subcmd.MustFromYAMLTemplate(cmdSpec, cmdconfig.ConfigExtension(configCmds))
+	cli.MustAddExtensions()
+	fs := subcmd.NewFlagSet().MustRegisterFlagStruct(&gf, nil, nil)
+	cli.WithGlobalFlags(fs)
+
+	configPrehook := newConfigPrehook(&gf)
+
 	for _, agent := range []string{"claude", "agy"} {
 		cli.Set(agent, "permissions", "merge").MustRunner(func(ctx context.Context, fv any, args []string) error {
 			return runMerge(ctx, agent, fv.(*mergeFlags), args, rio)
@@ -143,7 +172,44 @@ func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
 			return runShow(ctx, agent, fv.(*showFlags), args, rio)
 		}, &showFlags{})
 	}
+	cli.Set("sessions").MustRunner(func(ctx context.Context, fv any, args []string) error {
+		return runSessions(ctx, fv.(*sessionsFlags), args, rio)
+	}, &sessionsFlags{})
+	cli.Set("webui").MustRunner(func(ctx context.Context, fv any, args []string) error {
+		return runWebUI(ctx, fv.(*webuiFlags), args, rio)
+	}, &webuiFlags{})
+	cli.Set("webui").MustSetPreHooks(configPrehook, withKeysPrehook)
+	cli.Set("jwt", "create").MustRunner(func(ctx context.Context, fv any, args []string) error {
+		return runDashboardJWTCreate(ctx, fv.(*dashboardJWTCreateFlags), args)
+	}, &dashboardJWTCreateFlags{})
+	cli.Set("jwt", "create").MustSetPreHooks(configPrehook)
+	cli.Set("jwt", "issue").MustRunner(func(ctx context.Context, fv any, args []string) error {
+		return runDashboardJWTIssuer(ctx, fv.(*dashboardJWTIssuerFlags), args)
+	}, &dashboardJWTIssuerFlags{})
+	cli.Set("jwt", "issue").MustSetPreHooks(configPrehook, withKeysPrehook)
+	cli.Set("config", "show").MustSetPreHooks(configPrehook)
 	return cli
+}
+
+func newConfigPrehook(gf *GlobalFlags) subcmd.PreHook {
+	return func(ctx context.Context) (context.Context, string, subcmd.PostHook, error) {
+		hook := cmdconfig.ConfigHook[dashboard.Config]{
+			ID:       "withConfigPrehook",
+			Files:    &gf.Config,
+			Spec:     dashboard.ConfigSpec(),
+			Required: false,
+		}
+		return hook.Run(ctx)
+	}
+}
+
+func withKeysPrehook(ctx context.Context) (context.Context, string, subcmd.PostHook, error) {
+	id := "withKeysPrehook"
+	postHook := func(context.Context) (string, error) { return id, nil }
+	cfg, _ := cmdutil.ContextValue[dashboard.Config](ctx)
+	var err error
+	ctx, err = dashboard.WithKeysContext(ctx, cfg)
+	return ctx, id, postHook, err
 }
 
 func resolveScopePaths(agent string, sf ScopeFlags) (globalPath, localPath string, err error) {

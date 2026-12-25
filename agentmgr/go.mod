@@ -3,18 +3,33 @@ module cloudeng.io/ai/agentmgr
 go 1.27.4
 
 require (
-	cloudeng.io/cmdutil v0.0.0-20261217064433-1726584f3195
-	cloudeng.io/file v0.0.0-20261026191912-bcd1dece5d6c
+	cloudeng.io/cmdutil v0.0.0-20261218000659-17f9cc62a434
+	cloudeng.io/file v0.0.0-20261218000659-17f9cc62a434
+	cloudeng.io/logging v0.0.0-20261218000659-17f9cc62a434
+	cloudeng.io/macos v0.0.0-20261216231924-64bce77f4146
+	cloudeng.io/webapp v0.0.0-20261223192624-537f17076f15
+	github.com/fsnotify/fsnotify v1.9.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
-	cloudeng.io/algo v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/algo v0.0.0-20261218000659-17f9cc62a434 // indirect
+	cloudeng.io/encoding v0.0.0-20261214053835-5fb04f29b070 // indirect
 	cloudeng.io/errors v0.0.14-0.20261211200254-402a023bdfa8 // indirect
-	cloudeng.io/logging v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/net v0.0.0-20261218000659-17f9cc62a434 // indirect
+	cloudeng.io/os v0.0.0-20261218000659-17f9cc62a434 // indirect
+	cloudeng.io/security v0.0.0-20261222201711-4e3b0590ef88 // indirect
 	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8 // indirect
-	cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/sys v0.0.0-20261218000659-17f9cc62a434 // indirect
 	cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8 // indirect
-	cloudeng.io/types v0.0.0-20261213005701-54057fd3561a // indirect
-	golang.org/x/sys v0.51.0 // indirect
+	cloudeng.io/types v0.0.0-20261218000659-17f9cc62a434 // indirect
+	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6 // indirect
+	github.com/lestrrat-go/dsig v1.5.0 // indirect
+	github.com/lestrrat-go/jwx/v4 v4.7.2 // indirect
+	github.com/lestrrat-go/option/v3 v3.0.0-alpha1 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
+	howett.net/plist v1.0.1 // indirect
 )

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Dashboard</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --border: #d8dee6;
+      --text: #1b2430;
+      --muted: #5d6978;
+      --accent: #0b6bcb;
+      --busy-bg: #fff3cd;
+      --busy-fg: #7c5200;
+      --idle-bg: #e6f4ea;
+      --idle-fg: #137333;
+      --active-bg: #e8f0fe;
+      --active-fg: #174ea6;
+      --ended-bg: #eef0f3;
+      --ended-fg: #5f6368;
+      --err-bg: #fce8e6;
+      --err-fg: #a50e0e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f141a;
+        --surface: #171e26;
+        --border: #2a3441;
+        --text: #e6edf3;
+        --muted: #8b98a9;
+        --accent: #58a6ff;
+        --busy-bg: #3b2d0b;
+        --busy-fg: #f0b849;
+        --idle-bg: #123322;
+        --idle-fg: #56d364;
+        --active-bg: #132c4c;
+        --active-fg: #79c0ff;
+        --ended-bg: #232932;
+        --ended-fg: #8b949e;
+        --err-bg: #3c1618;
+        --err-fg: #ff7b72;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 600;
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+      margin-right: 6px;
+    }
+    .dot.live { background: #2da44e; }
+    .dot.reconnecting { background: #d29922; }
+    main {
+      padding: 18px 24px 32px;
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    .controls label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    select, input[type="search"], input[type="date"] {
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+    input[type="search"] { min-width: 240px; }
+    .banner {
+      display: none;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border-radius: 6px;
+      background: var(--err-bg);
+      color: var(--err-fg);
+      font-size: 0.86rem;
+    }
+    .banner.visible { display: block; }
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-weight: 600;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      text-transform: lowercase;
+      white-space: nowrap;
+    }
+    .state-busy { background: var(--busy-bg); color: var(--busy-fg); }
+    .state-idle { background: var(--idle-bg); color: var(--idle-fg); }
+    .state-active { background: var(--active-bg); color: var(--active-fg); }
+    .state-ended { background: var(--ended-bg); color: var(--ended-fg); }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.82rem;
+    }
+    .prompt {
+      max-width: 520px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .empty {
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Agent Dashboard</h1>
+    <div class="status">
+      <span><span id="conn-dot" class="dot"></span><span id="conn-text">Connecting...</span></span>
+      <span id="updated-at"></span>
+      <span id="session-count"></span>
+    </div>
+  </header>
+  <main>
+    <div class="controls">
+      <label>Agent
+        <select id="filter-agent">
+          <option value="">All</option>
+          <option value="claude">claude</option>
+          <option value="agy">agy</option>
+        </select>
+      </label>
+      <label>Surface
+        <select id="filter-surface">
+          <option value="">All</option>
+          <option value="cli">cli</option>
+          <option value="vscode">vscode</option>
+          <option value="app">app</option>
+        </select>
+      </label>
+      <label>
+        <input type="checkbox" id="filter-show-ended"> Show ended
+      </label>
+      <label>Started
+        <input type="date" id="filter-started-from" title="Started from">
+        <span>..</span>
+        <input type="date" id="filter-started-to" title="Started to">
+      </label>
+      <label>Ended
+        <input type="date" id="filter-ended-from" title="Ended from">
+        <span>..</span>
+        <input type="date" id="filter-ended-to" title="Ended to">
+      </label>
+      <input type="search" id="filter-search" placeholder="Filter by working dir or prompt...">
+    </div>
+    <div id="errors-banner" class="banner"></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Agent</th>
+            <th>Surface</th>
+            <th>State</th>
+            <th>Working Dir</th>
+            <th>Last Prompt</th>
+            <th>Started</th>
+            <th>Ended</th>
+            <th>Last Prompt Time</th>
+          </tr>
+        </thead>
+        <tbody id="sessions-body">
+          <tr><td colspan="8" class="empty">Loading sessions...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
