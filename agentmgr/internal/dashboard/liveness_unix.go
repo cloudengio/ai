@@ -7,6 +7,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -30,7 +31,9 @@ func isProcessAlive(pid int, procStart string) bool {
 	if procStart == "" {
 		return true
 	}
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output() //#nosec G204 -- pid is a validated integer
+	cmdCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output() //#nosec G204 -- pid is a validated integer
 	if err != nil {
 		return false
 	}

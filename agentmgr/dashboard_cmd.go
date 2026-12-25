@@ -78,12 +78,25 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 		return render(scanner.Scan())
 	}
 
-	err = scanner.Watch(ctx, func(snap dashboard.Snapshot) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var renderErr error
+	err = scanner.Watch(watchCtx, func(snap dashboard.Snapshot) {
 		if fv.Format == "text" {
-			_, _ = fmt.Fprint(rio.stdout, "\033[H\033[2J")
+			if _, werr := fmt.Fprint(rio.stdout, "\033[H\033[2J"); werr != nil {
+				renderErr = werr
+				cancel()
+				return
+			}
 		}
-		_ = render(snap)
+		if rerr := render(snap); rerr != nil {
+			renderErr = rerr
+			cancel()
+		}
 	})
+	if renderErr != nil {
+		return renderErr
+	}
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

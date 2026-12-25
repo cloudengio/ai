@@ -218,16 +218,18 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 		return err
 	}
 
-	watchCtx, watchCancel := context.WithCancel(ctx)
-	defer watchCancel()
-	go func() {
-		if err := scanner.Watch(watchCtx, ws.Publish); err != nil && !errors.Is(err, context.Canceled) {
-			ctxlog.Error(ctx, "dashboard watcher stopped", "error", err)
-		}
-	}()
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", listenAddr, err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	actualAddr := ln.Addr().String()
+	stopWatch := startWatcher(ctx, scanner, ws)
+	defer stopWatch()
 
 	srv := &http.Server{
-		Addr:              listenAddr,
+		Addr:              actualAddr,
 		Handler:           handler,
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -238,14 +240,29 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 	if tlsCfg != nil {
 		scheme = "https"
 	}
-	url := fmt.Sprintf("%s://%s/", scheme, listenAddr)
+	url := fmt.Sprintf("%s://%s/", scheme, actualAddr)
 	fmt.Printf("Agent dashboard listening on %s\n", url)
 	if openBrowser {
 		if err := webapp.OpenLink(url); err != nil {
 			ctxlog.Error(ctx, "failed to open browser", "url", url, "error", err)
 		}
 	}
-	return serveHTTPAndWait(ctx, srv, tlsCfg)
+	return serveListenerAndWait(ctx, srv, ln, tlsCfg)
+}
+
+func startWatcher(ctx context.Context, scanner *Scanner, ws *WebServer) func() {
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		if err := scanner.Watch(watchCtx, ws.Publish); err != nil && !errors.Is(err, context.Canceled) {
+			ctxlog.Error(ctx, "dashboard watcher stopped", "error", err)
+		}
+	}()
+	return func() {
+		watchCancel()
+		<-watchDone
+	}
 }
 
 func serverTLSConfig(ctx context.Context, cfg Config, host string) (*tls.Config, error) {
@@ -264,13 +281,13 @@ func serverTLSConfig(ctx context.Context, cfg Config, host string) (*tls.Config,
 	return tlsCfg, nil
 }
 
-func serveHTTPAndWait(ctx context.Context, srv *http.Server, tlsCfg *tls.Config) error {
+func serveListenerAndWait(ctx context.Context, srv *http.Server, ln net.Listener, tlsCfg *tls.Config) error {
 	errCh := make(chan error, 1)
 	go func() {
 		if tlsCfg != nil {
-			errCh <- srv.ListenAndServeTLS("", "")
+			errCh <- srv.ServeTLS(ln, "", "")
 		} else {
-			errCh <- srv.ListenAndServe()
+			errCh <- srv.Serve(ln)
 		}
 	}()
 

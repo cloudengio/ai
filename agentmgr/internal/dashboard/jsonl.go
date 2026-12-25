@@ -101,12 +101,13 @@ func tailJSONLReverse(path string, match func(line []byte) bool) error {
 	}
 
 	const chunkSize int64 = 32 * 1024
+	chunkBuf := make([]byte, chunkSize)
 	var carry []byte
 
 	for pos > 0 {
 		readSize := min(pos, chunkSize)
 		pos -= readSize
-		buf := make([]byte, readSize)
+		buf := chunkBuf[:readSize]
 		if _, err := f.ReadAt(buf, pos); err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}

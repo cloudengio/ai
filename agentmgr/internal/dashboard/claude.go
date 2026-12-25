@@ -100,10 +100,10 @@ func (c *ClaudeCollector) Collect() ([]Session, []SourceError) {
 	}
 	c.refreshTranscriptIndex()
 
-	running, runErrs := c.readRunningSessions()
+	running, exited, runErrs := c.readSessionFiles()
 	errs = append(errs, runErrs...)
 
-	byID := make(map[string]Session)
+	byID := make(map[string]Session, len(c.historyByID))
 	for sid, h := range c.historyByID {
 		byID[sid] = Session{
 			Agent:          AgentClaude,
@@ -118,33 +118,15 @@ func (c *ClaudeCollector) Collect() ([]Session, []SourceError) {
 		}
 	}
 
+	for sid, r := range exited {
+		if _, isLive := running[sid]; isLive {
+			continue
+		}
+		s := applySessionFile(byID[sid], sid, r, false)
+		byID[sid] = s
+	}
 	for sid, r := range running {
-		s := byID[sid]
-		s.Agent = AgentClaude
-		s.SessionID = sid
-		s.PID = r.PID
-		s.Surface = claudeSurface(r.Entrypoint)
-		s.State = claudeState(r.Status)
-		if r.CWD != "" {
-			s.WorkingDir = r.CWD
-		}
-		if r.Version != "" {
-			s.Version = r.Version
-		}
-		if r.StartedAt > 0 {
-			s.StartedAt = earliestTime(s.StartedAt, time.UnixMilli(r.StartedAt))
-		}
-		if s.LastPromptTime.IsZero() && r.StartedAt > 0 {
-			s.LastPromptTime = time.UnixMilli(r.StartedAt)
-		}
-		if s.IsRunning() {
-			s.EndedAt = time.Time{}
-		} else {
-			if r.UpdatedAt > 0 {
-				s.EndedAt = latestTime(s.EndedAt, time.UnixMilli(r.UpdatedAt))
-			}
-			s.EndedAt = latestTime(s.EndedAt, s.LastPromptTime)
-		}
+		s := applySessionFile(byID[sid], sid, r, true)
 		byID[sid] = s
 	}
 
@@ -155,6 +137,36 @@ func (c *ClaudeCollector) Collect() ([]Session, []SourceError) {
 		out = append(out, s)
 	}
 	return out, errs
+}
+
+func applySessionFile(s Session, sid string, r claudeSessionFile, isLive bool) Session {
+	s.Agent = AgentClaude
+	s.SessionID = sid
+	s.Surface = claudeSurface(r.Entrypoint)
+	if r.CWD != "" {
+		s.WorkingDir = r.CWD
+	}
+	if r.Version != "" {
+		s.Version = r.Version
+	}
+	if r.StartedAt > 0 {
+		s.StartedAt = earliestTime(s.StartedAt, time.UnixMilli(r.StartedAt))
+	}
+	if s.LastPromptTime.IsZero() && r.StartedAt > 0 {
+		s.LastPromptTime = time.UnixMilli(r.StartedAt)
+	}
+	if isLive {
+		s.PID = r.PID
+		s.State = claudeState(r.Status)
+		s.EndedAt = time.Time{}
+		return s
+	}
+	s.State = StateEnded
+	if r.UpdatedAt > 0 {
+		s.EndedAt = latestTime(s.EndedAt, time.UnixMilli(r.UpdatedAt))
+	}
+	s.EndedAt = latestTime(s.EndedAt, s.LastPromptTime)
+	return s
 }
 
 func (c *ClaudeCollector) mergeTranscripts(byID map[string]Session) []SourceError {
@@ -274,27 +286,24 @@ func formatClaudePrompt(display string, pasted map[string]json.RawMessage) strin
 			Content string `json:"content"`
 		}
 		if err := json.Unmarshal(raw, &obj); err == nil && obj.Content != "" {
-			snippet := strings.TrimSpace(obj.Content)
-			if len(snippet) > 120 {
-				snippet = snippet[:120] + "…"
-			}
+			snippet := truncateRunes(strings.TrimSpace(obj.Content), 120)
 			return disp + " " + snippet
 		}
 	}
 	return disp
 }
 
-func (c *ClaudeCollector) readRunningSessions() (map[string]claudeSessionFile, []SourceError) {
+func (c *ClaudeCollector) readSessionFiles() (running, exited map[string]claudeSessionFile, errs []SourceError) {
 	sessDir := filepath.Join(c.baseDir, "sessions")
 	entries, err := os.ReadDir(sessDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, []SourceError{{Source: sessDir, Err: err.Error()}}
+		return nil, nil, []SourceError{{Source: sessDir, Err: err.Error()}}
 	}
-	running := make(map[string]claudeSessionFile)
-	var errs []SourceError
+	running = make(map[string]claudeSessionFile)
+	exited = make(map[string]claudeSessionFile)
 	for _, e := range entries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
@@ -310,15 +319,22 @@ func (c *ClaudeCollector) readRunningSessions() (map[string]claudeSessionFile, [
 			errs = append(errs, SourceError{Source: p, Err: err.Error()})
 			continue
 		}
-		if sf.SessionID == "" || !c.isAliveFn(sf.PID, sf.ProcStart) {
+		if sf.SessionID == "" {
 			continue
 		}
-		running[sf.SessionID] = sf
+		if c.isAliveFn(sf.PID, sf.ProcStart) {
+			running[sf.SessionID] = sf
+			continue
+		}
+		if prev, ok := exited[sf.SessionID]; !ok || sf.UpdatedAt > prev.UpdatedAt {
+			exited[sf.SessionID] = sf
+		}
 	}
-	return running, errs
+	return running, exited, errs
 }
 
 func (c *ClaudeCollector) refreshTranscriptIndex() {
+	clear(c.transcriptIndex)
 	projectsDir := filepath.Join(c.baseDir, "projects")
 	projEntries, err := os.ReadDir(projectsDir)
 	if err != nil {
