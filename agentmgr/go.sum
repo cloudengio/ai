@@ -28,8 +28,8 @@ cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8 h1:FoeS8WlUnOETeJ2GhKkEQ/
 cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8/go.mod h1:8U06bDX6RVeRzivT66GHyvoY5rGB/CVOEH1duqmFcpc=
 cloudeng.io/types v0.0.0-20261218000659-17f9cc62a434 h1:9uF3UN+I3SgkEtg6/kUmBVhcWDP//EdLDRSTRG6TnII=
 cloudeng.io/types v0.0.0-20261218000659-17f9cc62a434/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
-cloudeng.io/webapp v0.0.0-20261223192624-537f17076f15 h1:W8vcAFMO4JlhaubCJkBXNfZAhJdvaW/6dipA4rQLDUw=
-cloudeng.io/webapp v0.0.0-20261223192624-537f17076f15/go.mod h1:KHrNoIJp6G5LI08BtlI+dpq77Z7jS9olIjBsYRs1urw=
+cloudeng.io/webapp v0.0.0-20261225211039-a08268ce947f h1:plWYupVINHqTFu0gqy4xeZUfJFMsPXfY7int4qH58Vw=
+cloudeng.io/webapp v0.0.0-20261225211039-a08268ce947f/go.mod h1:KHrNoIJp6G5LI08BtlI+dpq77Z7jS9olIjBsYRs1urw=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1 h1:0XSLc+f3zzTUH6YUOnFVyrvgUV9NaYX3XADo7sTKRwU=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1/go.mod h1:k4MEv1dvcwcYwDge97XFZc51WIPG3NHyQhELs2EWMRM=
 github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6 h1:nCUXpLR24jWYscQPVHr6eMXz7je1k+CiwXjAOYIItQk=

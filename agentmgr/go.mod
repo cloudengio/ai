@@ -7,7 +7,7 @@ require (
 	cloudeng.io/file v0.0.0-20261218000659-17f9cc62a434
 	cloudeng.io/logging v0.0.0-20261218000659-17f9cc62a434
 	cloudeng.io/macos v0.0.0-20261216231924-64bce77f4146
-	cloudeng.io/webapp v0.0.0-20261223192624-537f17076f15
+	cloudeng.io/webapp v0.0.0-20261225211039-a08268ce947f
 	github.com/fsnotify/fsnotify v1.9.0
 	golang.org/x/sys v0.51.0
 )
