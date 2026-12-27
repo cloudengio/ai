@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"encoding/json"
@@ -27,9 +27,9 @@ type ShowResult struct {
 	Local  *ShowScopeEntry `json:"local,omitempty"`
 }
 
-// LoadShowScope loads a settings file for agent and extracts its permission lists
-// and sandbox settings.
-func LoadShowScope(agent, path string) (*ShowScopeEntry, error) {
+// LoadShowScope loads a settings file using spec and extracts its permission
+// lists and sandbox settings.
+func LoadShowScope(path string, spec SandboxSpec) (*ShowScopeEntry, error) {
 	doc, exists, err := LoadSettings(path)
 	if err != nil {
 		return nil, err
@@ -42,7 +42,7 @@ func LoadShowScope(agent, path string) (*ShowScopeEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	sandbox, err := doc.ExtractSandbox(agent)
+	sandbox, err := doc.ExtractSandbox(spec)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -174,34 +174,30 @@ func FormatGeneratedText(w io.Writer, generated *AgentPermissions) error {
 	return nil
 }
 
-// FormatGeneratedJSON writes translated agent permissions in the agent's
-// settings.json format.
-func FormatGeneratedJSON(w io.Writer, agent string, generated *AgentPermissions) error {
-	doc := &SettingsDoc{root: map[string]any{}}
+// BuildGeneratedDoc constructs a SettingsDoc containing the translated
+// permissions and sandbox settings for an agent.
+func BuildGeneratedDoc(spec SandboxSpec, generated *AgentPermissions) (*SettingsDoc, error) {
+	doc := NewSettingsDoc()
 	doc.SetPermissions(generated.Allow, generated.Ask, generated.Deny)
-	if agent == "agy" && len(generated.TrustedWorkspaces) > 0 {
-		doc.SetTrustedWorkspaces(generated.TrustedWorkspaces)
+	if err := ApplySandbox(doc, nil, spec, generated, true, ConflictDenyWins, nil); err != nil {
+		return nil, err
 	}
-	if err := ApplySandbox(doc, nil, generated, true, ConflictDenyWins, nil); err != nil {
-		return err
-	}
-	b, err := doc.MarshalIndent()
-	if err != nil {
-		return err
-	}
-	if agent == "claude" && len(generated.TrustedWorkspaces) > 0 {
-		claudeDoc := &SettingsDoc{root: map[string]any{}}
-		for _, p := range generated.TrustedWorkspaces {
-			if err := claudeDoc.SetClaudeProjectTrust(p, true); err != nil {
-				return err
-			}
+	return doc, nil
+}
+
+// FormatGeneratedJSONDocs writes one or more SettingsDocs as indented JSON.
+func FormatGeneratedJSONDocs(w io.Writer, docs ...*SettingsDoc) error {
+	var out []byte
+	for _, doc := range docs {
+		if doc == nil {
+			continue
 		}
-		cb, err := claudeDoc.MarshalIndent()
+		b, err := doc.MarshalIndent()
 		if err != nil {
 			return err
 		}
-		b = append(b, cb...)
+		out = append(out, b...)
 	}
-	_, err = w.Write(b)
+	_, err := w.Write(out)
 	return err
 }

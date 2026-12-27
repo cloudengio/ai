@@ -2,9 +2,10 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 
 	"cloudeng.io/cmdutil/permissions"
+	"gopkg.in/yaml.v3"
 )
 
 // UnsupportedPolicy controls how untranslatable cmdutil/permissions rules are handled.
@@ -104,7 +106,7 @@ type MCPRule struct {
 	Tool   string
 }
 
-// BrowserRule represents an agy execute_url or download_url rule.
+// BrowserRule represents a browser execute_url or download_url rule.
 type BrowserRule struct {
 	Mode   RuleMode
 	Kind   string // "execute_url" or "download_url"
@@ -121,8 +123,32 @@ type IR struct {
 	MCP          []MCPRule
 	WebSearch    []RuleMode
 	BrowserRules []BrowserRule
-	Sandbox      SandboxConfig
+	Sandbox      map[string]yaml.Node
 	Diagnostics  []Diagnostic
+}
+
+// DecodeSandbox decodes the raw YAML node for agent's sandbox configuration
+// into dst using strict field checking. It returns (false, nil) if no sandbox
+// section is configured for agent.
+func (ir *IR) DecodeSandbox(agent string, dst any) (bool, error) {
+	node, ok := ir.Sandbox[agent]
+	if !ok || node.Kind == 0 {
+		return false, nil
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	if err := enc.Encode(&node); err != nil {
+		return false, fmt.Errorf("sandbox.%s: %w", agent, err)
+	}
+	if err := enc.Close(); err != nil {
+		return false, fmt.Errorf("sandbox.%s: %w", agent, err)
+	}
+	dec := yaml.NewDecoder(&buf)
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil {
+		return false, fmt.Errorf("sandbox.%s: %w", agent, err)
+	}
+	return true, nil
 }
 
 // ExtractIR flattens a validated Config into an IR.
@@ -401,7 +427,8 @@ func (ir *IR) addNetworkACL(acl permissions.NetworkACLConfig, baseMode RuleMode)
 	}
 }
 
-func reportDiagnostics(diags []Diagnostic, policy UnsupportedPolicy, warnOut io.Writer) error {
+// ReportDiagnostics emits warnings or returns an error according to policy.
+func ReportDiagnostics(diags []Diagnostic, policy UnsupportedPolicy, warnOut io.Writer) error {
 	if len(diags) == 0 {
 		return nil
 	}

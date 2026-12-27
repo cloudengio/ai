@@ -2,69 +2,65 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 )
 
-// ResolveGlobalAndLocalPaths returns the default global and local settings
-// file paths for the given agent.
-func ResolveGlobalAndLocalPaths(agent string) (globalPath, localPath string, err error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", "", fmt.Errorf("cannot determine home directory: %w", err)
-	}
-	switch agent {
-	case "claude":
-		return filepath.Join(home, ".claude", "settings.json"),
-			findRepoRelative(filepath.Join(".claude", "settings.local.json")), nil
-	case "agy":
-		return filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"),
-			findRepoRelative(filepath.Join(".gemini", "settings.json")), nil
-	default:
-		return "", "", fmt.Errorf("unknown agent %q", agent)
-	}
+// NewSettingsDoc returns an empty SettingsDoc.
+func NewSettingsDoc() *SettingsDoc {
+	return &SettingsDoc{root: map[string]any{}}
 }
 
-// ResolveClaudeStatePath returns the default path to ~/.claude.json.
-func ResolveClaudeStatePath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("cannot determine home directory: %w", err)
+// ResolveWriteDocs loads the target settings document (global if globalOnly,
+// otherwise local) and optional globalDoc for conflict/dedup checking.
+func ResolveWriteDocs(globalOnly, localOnly bool, globalPath, localPath string) (target string, targetDoc, globalDoc *SettingsDoc, err error) {
+	if globalOnly && localOnly {
+		return "", nil, nil, fmt.Errorf("--global-only and --local-only are mutually exclusive")
 	}
-	return filepath.Join(home, ".claude.json"), nil
+	if globalOnly {
+		doc, _, err := LoadSettings(globalPath)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return globalPath, doc, nil, nil
+	}
+	doc, _, err := LoadSettings(localPath)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if !localOnly && globalPath != "" {
+		gDoc, exists, err := LoadSettings(globalPath)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if exists {
+			globalDoc = gDoc
+		}
+	}
+	return localPath, doc, globalDoc, nil
 }
 
-// findRepoRelative searches the current working directory and its ancestors (up
-// to and including a .git root) for rel, returning rel as-is if not found.
-func findRepoRelative(rel string) string {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return rel
+// WriteOrPrint writes doc atomically to target, or prints formatted JSON to out
+// when dryRun is true.
+func WriteOrPrint(doc *SettingsDoc, target string, dryRun, backup bool, out io.Writer) error {
+	if dryRun {
+		b, err := doc.MarshalIndent()
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(b)
+		return err
 	}
-	dir := cwd
-	for {
-		candidate := filepath.Join(dir, rel)
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return rel
+	return doc.WriteAtomic(target, backup)
 }
 
 // SettingsDoc wraps an agent settings.json document while preserving all
@@ -165,58 +161,9 @@ func (d *SettingsDoc) SetTrustedWorkspaces(paths []string) {
 	setOrDeleteSlice(d.root, "trustedWorkspaces", paths)
 }
 
-// ExtractClaudeTrustedWorkspaces returns sorted project paths in ~/.claude.json
-// that have hasTrustDialogAccepted set to true.
-func (d *SettingsDoc) ExtractClaudeTrustedWorkspaces() ([]string, error) {
-	rawProjects, ok := d.root["projects"]
-	if !ok || rawProjects == nil {
-		return nil, nil
-	}
-	pmap, ok := rawProjects.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("projects: expected object, got %T", rawProjects)
-	}
-	var out []string
-	for path, rawEntry := range pmap {
-		entry, ok := rawEntry.(map[string]any)
-		if !ok {
-			continue
-		}
-		if accepted, ok := entry["hasTrustDialogAccepted"].(bool); ok && accepted {
-			out = append(out, path)
-		}
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// SetClaudeProjectTrust sets hasTrustDialogAccepted for path in root["projects"],
-// preserving all other fields on both root and the project entry.
-func (d *SettingsDoc) SetClaudeProjectTrust(projectPath string, accepted bool) error {
-	var pmap map[string]any
-	if raw, ok := d.root["projects"]; ok && raw != nil {
-		var isMap bool
-		pmap, isMap = raw.(map[string]any)
-		if !isMap {
-			return fmt.Errorf("projects: expected object, got %T", raw)
-		}
-	} else {
-		pmap = map[string]any{}
-	}
-	var entry map[string]any
-	if rawEntry, ok := pmap[projectPath]; ok && rawEntry != nil {
-		var isMap bool
-		entry, isMap = rawEntry.(map[string]any)
-		if !isMap {
-			return fmt.Errorf("projects[%q]: expected object, got %T", projectPath, rawEntry)
-		}
-	} else {
-		entry = map[string]any{}
-	}
-	entry["hasTrustDialogAccepted"] = accepted
-	pmap[projectPath] = entry
-	d.root["projects"] = pmap
-	return nil
+// Root returns the underlying JSON object map of the document.
+func (d *SettingsDoc) Root() map[string]any {
+	return d.root
 }
 
 func setOrDeleteSlice(m map[string]any, key string, vals []string) {

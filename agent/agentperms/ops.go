@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"encoding/json"
@@ -80,63 +80,10 @@ func MergeWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, p
 	askSet := toSet(mergedAsk)
 	for _, r := range mergedAllow {
 		if askSet[r] {
-			warnf(warnOut, "notice: rule %q is in both allow and ask, ask takes precedence\n", r)
+			Warnf(warnOut, "notice: rule %q is in both allow and ask, ask takes precedence\n", r)
 		}
 	}
 	doc.SetPermissions(mergedAllow, mergedAsk, mergedDeny)
-	return nil
-}
-
-// MergeAgyTrusted updates trustedWorkspaces in doc (and consults globalDoc
-// when non-nil) for agy settings.
-func MergeAgyTrusted(doc, globalDoc *SettingsDoc, generated *AgentPermissions, policy ConflictPolicy, warnOut io.Writer) error {
-	return mergeTrustedWorkspaces(doc, globalDoc, generated, policy, warnOut)
-}
-
-func mergeTrustedWorkspaces(doc, globalDoc *SettingsDoc, generated *AgentPermissions, policy ConflictPolicy, warnOut io.Writer) error {
-	if len(generated.TrustedWorkspaces) == 0 && len(generated.UntrustedWorkspaces) == 0 {
-		return nil
-	}
-	existing, err := doc.ExtractTrustedWorkspaces()
-	if err != nil {
-		return err
-	}
-	var globalSet map[string]bool
-	if globalDoc != nil {
-		gTrusted, err := globalDoc.ExtractTrustedWorkspaces()
-		if err != nil {
-			return err
-		}
-		globalSet = toSet(gTrusted)
-	}
-	untrustedSet := toSet(generated.UntrustedWorkspaces)
-	if policy == ConflictError {
-		for _, p := range existing {
-			if untrustedSet[p] {
-				return fmt.Errorf("conflict: trusted workspace %q is negated by !agy_trusted", p)
-			}
-		}
-	}
-	if policy == ConflictDenyWins {
-		existing = filterOut(existing, untrustedSet)
-	}
-	var toAdd []string
-	for _, p := range generated.TrustedWorkspaces {
-		if untrustedSet[p] {
-			if policy == ConflictError {
-				return fmt.Errorf("conflict: workspace %q is both trusted and untrusted", p)
-			}
-			if warnOut != nil {
-				_, _ = fmt.Fprintf(warnOut, "warning: skipping agy_trusted(%q) because !agy_trusted(%q) is set\n", p, p)
-			}
-			continue
-		}
-		if globalSet[p] {
-			continue
-		}
-		toAdd = append(toAdd, p)
-	}
-	doc.SetTrustedWorkspaces(mergeSlices(existing, toAdd))
 	return nil
 }
 
@@ -176,7 +123,7 @@ func filterDenied(kind, scope string, rules []string, denySet map[string]bool, p
 			case ConflictError:
 				return nil, fmt.Errorf("conflict: rule %q is in %s deny and generated %s", r, scope, kind)
 			case ConflictDenyWins:
-				warnf(warnOut, "warning: skipping generated %s %q because it is in %s deny\n", kind, r, scope)
+				Warnf(warnOut, "warning: skipping generated %s %q because it is in %s deny\n", kind, r, scope)
 				continue
 			}
 		}
@@ -212,7 +159,7 @@ func removeGeneratedDeny(kind string, rules []string, genDenySet map[string]bool
 			case ConflictError:
 				return nil, fmt.Errorf("conflict: rule %q is in existing %s and generated deny", r, kind)
 			case ConflictDenyWins:
-				warnf(warnOut, "notice: removing %q from %s because it is in generated deny\n", r, kind)
+				Warnf(warnOut, "notice: removing %q from %s because it is in generated deny\n", r, kind)
 				continue
 			}
 		}
@@ -221,8 +168,8 @@ func removeGeneratedDeny(kind string, rules []string, genDenySet map[string]bool
 	return out, nil
 }
 
-// warnf writes a formatted message to w if it is non-nil.
-func warnf(w io.Writer, format string, args ...any) {
+// Warnf writes a formatted message to w if it is non-nil.
+func Warnf(w io.Writer, format string, args ...any) {
 	if w != nil {
 		_, _ = fmt.Fprintf(w, format, args...)
 	}
@@ -286,107 +233,6 @@ func ReplaceWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions,
 		ask = slices.Clone(effective.Ask)
 	}
 	doc.SetPermissions(slices.Clone(effective.Allow), ask, slices.Clone(effective.Deny))
-	return nil
-}
-
-// ReplaceAgyTrusted replaces trustedWorkspaces in doc when generated has
-// trusted_workspace rules, omitting any already present in globalDoc.
-func ReplaceAgyTrusted(doc, globalDoc *SettingsDoc, generated *AgentPermissions) error {
-	if len(generated.TrustedWorkspaces) == 0 && len(generated.UntrustedWorkspaces) == 0 {
-		return nil
-	}
-	untrustedSet := toSet(generated.UntrustedWorkspaces)
-	var gSet map[string]bool
-	if globalDoc != nil {
-		gTrusted, err := globalDoc.ExtractTrustedWorkspaces()
-		if err != nil {
-			return err
-		}
-		gSet = toSet(gTrusted)
-	}
-	var out []string
-	for _, p := range generated.TrustedWorkspaces {
-		if !untrustedSet[p] && !gSet[p] {
-			out = append(out, p)
-		}
-	}
-	doc.SetTrustedWorkspaces(out)
-	return nil
-}
-
-// ApplyClaudeTrusted updates projects[path].hasTrustDialogAccepted in a
-// ~/.claude.json SettingsDoc for merge (replace=false) or replace (replace=true).
-func ApplyClaudeTrusted(claudeDoc *SettingsDoc, generated *AgentPermissions, replace bool, policy ConflictPolicy, warnOut io.Writer) error {
-	if len(generated.TrustedWorkspaces) == 0 && len(generated.UntrustedWorkspaces) == 0 {
-		return nil
-	}
-	existing, err := claudeDoc.ExtractClaudeTrustedWorkspaces()
-	if err != nil {
-		return err
-	}
-	untrustedSet := toSet(generated.UntrustedWorkspaces)
-	trustedSet := toSet(generated.TrustedWorkspaces)
-
-	if err := checkClaudeTrustConflicts(existing, generated.TrustedWorkspaces, untrustedSet, policy, warnOut); err != nil {
-		return err
-	}
-	if err := clearClaudeUntrusted(claudeDoc, existing, generated.UntrustedWorkspaces, trustedSet, untrustedSet, replace, policy); err != nil {
-		return err
-	}
-	for _, p := range generated.TrustedWorkspaces {
-		if untrustedSet[p] {
-			continue
-		}
-		if err := claudeDoc.SetClaudeProjectTrust(p, true); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func clearClaudeUntrusted(claudeDoc *SettingsDoc, existing, untrusted []string, trustedSet, untrustedSet map[string]bool, replace bool, policy ConflictPolicy) error {
-	if replace {
-		for _, p := range existing {
-			if !trustedSet[p] || untrustedSet[p] {
-				if err := claudeDoc.SetClaudeProjectTrust(p, false); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	if policy == ConflictDenyWins {
-		for _, p := range untrusted {
-			if err := claudeDoc.SetClaudeProjectTrust(p, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func checkClaudeTrustConflicts(existing, genTrusted []string, untrustedSet map[string]bool, policy ConflictPolicy, warnOut io.Writer) error {
-	for _, p := range existing {
-		if !untrustedSet[p] {
-			continue
-		}
-		if policy == ConflictError {
-			return fmt.Errorf("conflict: trusted workspace %q in ~/.claude.json is negated by !trusted_workspace", p)
-		}
-	}
-	for _, p := range genTrusted {
-		if !untrustedSet[p] {
-			continue
-		}
-		switch policy {
-		case ConflictError:
-			return fmt.Errorf("conflict: workspace %q is both trusted and untrusted", p)
-		case ConflictDenyWins:
-			if warnOut != nil {
-				_, _ = fmt.Fprintf(warnOut, "warning: skipping trusted_workspace(%q) because !trusted_workspace(%q) is set\n", p, p)
-			}
-		}
-	}
 	return nil
 }
 
@@ -640,10 +486,10 @@ func FormatUnified(w io.Writer, global, local *ShowScopeEntry, generated *AgentP
 	trusted, _ := combineScopedRules(global, local, func(e *ShowScopeEntry) []string { return e.TrustedWorkspaces })
 	sandbox, _ := combineSandbox(global, local, generated.Sandbox)
 	exJSON, err := json.MarshalIndent(AgentPermissions{
-		Allow:             dedupSorted(allow),
-		Ask:               dedupSorted(ask),
-		Deny:              dedupSorted(deny),
-		TrustedWorkspaces: dedupSorted(trusted),
+		Allow:             DedupSorted(allow),
+		Ask:               DedupSorted(ask),
+		Deny:              DedupSorted(deny),
+		TrustedWorkspaces: DedupSorted(trusted),
 		Sandbox:           sandbox,
 	}, "", "  ")
 	if err != nil {
