@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"fmt"
@@ -13,71 +13,39 @@ import (
 	"cloudeng.io/cmdutil/permissions"
 )
 
-// agy matches command rules as follows (determined by testing agy 1.6.1):
-//
-//   - The command line is split into simple commands (at &&, ;, | etc) and
-//     each simple command is split into tokens using shell quoting rules.
-//   - command(a b) matches a simple command whose leading tokens are a and b.
-//   - command(regex:r1 r2) splits the target in the same way, removing unquoted
-//     backslashes, and matches a simple command whose leading tokens match the
-//     anchored regular expressions r1 and r2. Quoting a token, as in 'a\s',
-//     preserves its backslashes.
-//   - In addition, an allow rule whose target is a regular expression is also
-//     matched, with its backslashes, against the whole of the command line.
-//   - A command line is allowed only if every simple command in it is allowed,
-//     and denied if any one of them is denied.
-//
-// Thus deny and ask rules can only match leading tokens and a rule that is to
-// match exactly, with no further arguments, can only be expressed as an allow
-// rule using a regular expression for the whole command line. Since such a
-// rule is also matched against the whole line, which includes any && or ;, its
-// tokens must not be able to match shell metacharacters.
-
-// patternWord is one token of a command pattern.
-type patternWord struct {
-	lit   string // the literal token, if isLit.
-	re    string // a regular expression for the whole token.
-	isLit bool
+// PatternWord is one token of a command pattern.
+type PatternWord struct {
+	Lit   string // the literal token, if IsLit.
+	RE    string // a regular expression for the whole token.
+	IsLit bool
 	node  *syntax.Regexp
 }
 
-// commandPattern is a command match expressed as a sequence of leading tokens.
-type commandPattern struct {
-	words []patternWord
-	// exact is true if no further tokens are allowed.
-	exact bool
-	// partial is true if the last word need only match the start of a token.
-	partial bool
+// Node returns the parsed syntax tree for this token.
+func (w PatternWord) Node() *syntax.Regexp {
+	return w.node
 }
 
-// plainWord matches literal tokens that need no quoting in a shell.
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,^-]+$`)
+// CommandPattern is a command match expressed as a sequence of leading tokens.
+type CommandPattern struct {
+	Words []PatternWord
+	// Exact is true if no further tokens are allowed.
+	Exact bool
+	// Partial is true if the last word need only match the start of a token.
+	Partial bool
+}
 
-// shellMeta are the characters that an exactly matched allow rule must not
-// match since they can be used to run a further command.
-const shellMeta = " \t\n\r\f\v;&|<>()$`\\\"'*?[]{}~#!"
-
-func parseActionMatch(m permissions.ActionMatch) (commandPattern, error) {
+// ParseActionMatch parses an ActionMatch into a CommandPattern.
+func ParseActionMatch(m permissions.ActionMatch) (CommandPattern, error) {
 	if m.Program != "" || m.Args != nil {
 		return parseCommandTokens(m)
 	}
 	return parseCommandRegex(m.Command)
 }
 
-func matchToAgyCommand(m permissions.ActionMatch, mode RuleMode) (string, error) {
-	cmd, err := parseActionMatch(m)
-	if err != nil {
-		return "", err
-	}
-	if mode == ModeAllow {
-		return cmd.allowRule()
-	}
-	return cmd.denyRule(), nil
-}
-
 // parseCommandTokens parses a program and per-token argument match.
-func parseCommandTokens(m permissions.ActionMatch) (commandPattern, error) {
-	cmd := commandPattern{exact: m.Args != nil}
+func parseCommandTokens(m permissions.ActionMatch) (CommandPattern, error) {
+	cmd := CommandPattern{Exact: m.Args != nil}
 	for _, t := range append([]string{m.Program}, m.Args...) {
 		re, err := syntax.Parse(t, syntax.Perl)
 		if err != nil {
@@ -93,7 +61,7 @@ func parseCommandTokens(m permissions.ActionMatch) (commandPattern, error) {
 		if len(subs) == 0 {
 			return cmd, fmt.Errorf("empty token regex %q", t)
 		}
-		cmd.words = append(cmd.words, newPatternWord(subs))
+		cmd.Words = append(cmd.Words, newPatternWord(subs))
 	}
 	return cmd, nil
 }
@@ -102,14 +70,14 @@ func parseCommandTokens(m permissions.ActionMatch) (commandPattern, error) {
 // It must be anchored at the start and consist of tokens separated by
 // whitespace, optionally followed by $, \b or .* to indicate whether further
 // tokens are allowed.
-func parseCommandRegex(expr string) (commandPattern, error) {
+func parseCommandRegex(expr string) (CommandPattern, error) {
 	re, err := syntax.Parse(strings.TrimSpace(expr), syntax.Perl)
 	if err != nil {
-		return commandPattern{}, err
+		return CommandPattern{}, err
 	}
 	subs := concatSubs(re.Simplify())
 	if len(subs) == 0 || subs[0].Op != syntax.OpBeginText {
-		return commandPattern{}, fmt.Errorf("regex %q must start with ^, and not be an alternation, since rules match from the start of a command", expr)
+		return CommandPattern{}, fmt.Errorf("regex %q must start with ^, and not be an alternation, since rules match from the start of a command", expr)
 	}
 	subs = splitLiterals(subs[1:])
 	p := &commandRegexParser{expr: expr}
@@ -124,14 +92,14 @@ func parseCommandRegex(expr string) (commandPattern, error) {
 	}
 	// No terminator: the last word need only match the start of a token,
 	// unless it was ended by whitespace or \b.
-	p.cmd.partial = !p.ended
+	p.cmd.Partial = !p.ended
 	return p.cmd, p.finish()
 }
 
 // commandRegexParser splits the nodes of a command regex into words.
 type commandRegexParser struct {
 	expr  string
-	cmd   commandPattern
+	cmd   CommandPattern
 	word  []*syntax.Regexp // the nodes of the current word.
 	ended bool             // a separator or \b has ended the current word.
 }
@@ -154,10 +122,10 @@ func (p *commandRegexParser) next(n *syntax.Regexp, rest []*syntax.Regexp) (bool
 		if len(rest) > 1 || len(rest) == 1 && rest[0].Op != syntax.OpEndText {
 			return false, fmt.Errorf("regex %q: .* is only supported at the end", p.expr)
 		}
-		p.cmd.partial = isAnyRest(n) && !p.ended
+		p.cmd.Partial = isAnyRest(n) && !p.ended
 		return true, nil
 	case n.Op == syntax.OpEndText && len(rest) == 0:
-		p.cmd.exact = true
+		p.cmd.Exact = true
 		return true, nil
 	}
 	p.ended = false
@@ -180,13 +148,13 @@ func (p *commandRegexParser) endWord() error {
 	}
 	w := newPatternWord(p.word)
 	p.word = nil
-	if canMatch(w.node, " \t\n") {
-		return fmt.Errorf("regex %q: %q may match whitespace, which cannot be expressed since rules match whole tokens", p.expr, w.re)
+	if CanMatch(w.node, " \t\n") {
+		return fmt.Errorf("regex %q: %q may match whitespace, which cannot be expressed since rules match whole tokens", p.expr, w.RE)
 	}
 	if hasZeroWidth(w.node) {
-		return fmt.Errorf("regex %q: %q contains an anchor or \\b that cannot be expressed", p.expr, w.re)
+		return fmt.Errorf("regex %q: %q contains an anchor or \\b that cannot be expressed", p.expr, w.RE)
 	}
-	p.cmd.words = append(p.cmd.words, w)
+	p.cmd.Words = append(p.cmd.Words, w)
 	return nil
 }
 
@@ -194,7 +162,7 @@ func (p *commandRegexParser) finish() error {
 	if err := p.endWord(); err != nil {
 		return err
 	}
-	if len(p.cmd.words) == 0 {
+	if len(p.cmd.Words) == 0 {
 		return fmt.Errorf("regex %q does not match a command", p.expr)
 	}
 	return nil
@@ -229,96 +197,19 @@ func splitLiterals(subs []*syntax.Regexp) []*syntax.Regexp {
 	return out
 }
 
-func newPatternWord(nodes []*syntax.Regexp) patternWord {
+func newPatternWord(nodes []*syntax.Regexp) PatternWord {
 	var node *syntax.Regexp
 	if len(nodes) == 1 {
 		node = nodes[0]
 	} else {
 		node = &syntax.Regexp{Op: syntax.OpConcat, Sub: nodes}
 	}
-	w := patternWord{node: node, re: node.String()}
+	w := PatternWord{node: node, RE: node.String()}
 	if lit, ok := literalOf(node); ok {
-		w.lit, w.isLit = lit, true
-		w.re = regexp.QuoteMeta(lit)
+		w.Lit, w.IsLit = lit, true
+		w.RE = regexp.QuoteMeta(lit)
 	}
 	return w
-}
-
-// denyRule returns a rule for deny or ask. Such rules always allow further
-// tokens and hence a rule that is meant to be exact will match more commands
-// than intended; this is the safe direction for deny and ask.
-func (c commandPattern) denyRule() string {
-	if !c.partial && c.allPlain() {
-		return fmt.Sprintf("command(%s)", strings.Join(c.literals(), " "))
-	}
-	res := make([]string, len(c.words))
-	for i, w := range c.words {
-		res[i] = w.re
-		if c.partial && i == len(c.words)-1 {
-			res[i] = "(?:" + w.re + ").*"
-		}
-	}
-	return "command(regex:" + quoteAgyTokens(res) + ")"
-}
-
-// allowRule returns a rule for allow. The last word of a partial rule is
-// treated as a complete token, which allows fewer commands than intended.
-func (c commandPattern) allowRule() (string, error) {
-	if c.exact {
-		res := make([]string, len(c.words))
-		for i, w := range c.words {
-			if canMatch(w.node, shellMeta) {
-				return "", fmt.Errorf("agy cannot express an exact match for %q since it may match shell metacharacters", w.re)
-			}
-			res[i] = w.re
-		}
-		// The \s+ separators and the trailing \z ensure that this rule only
-		// matches the whole command line, since with its backslashes removed,
-		// as is done when it is matched against tokens, it would only match a
-		// single unlikely token such as gits+statusz.
-		return "command(regex:" + strings.Join(res, `\s+`) + `\z)`, nil
-	}
-	if c.allPlain() {
-		return fmt.Sprintf("command(%s)", strings.Join(c.literals(), " ")), nil
-	}
-	res := make([]string, len(c.words))
-	for i, w := range c.words {
-		// Each token is quoted and since this rule is also matched against
-		// the whole command line, a token that could match a quote or
-		// whitespace could also match another command.
-		if canMatch(w.node, " \t\n'") {
-			return "", fmt.Errorf("agy cannot express an allow rule for %q since it may match whitespace or a quote", w.re)
-		}
-		res[i] = w.re
-	}
-	return "command(regex:" + quoteAgyTokens(res) + ")", nil
-}
-
-func (c commandPattern) allPlain() bool {
-	for _, w := range c.words {
-		if !w.isLit || !plainWord.MatchString(w.lit) {
-			return false
-		}
-	}
-	return true
-}
-
-func (c commandPattern) literals() []string {
-	lits := make([]string, len(c.words))
-	for i, w := range c.words {
-		lits[i] = w.lit
-	}
-	return lits
-}
-
-// quoteAgyTokens single quotes each regular expression so that agy keeps its
-// backslashes.
-func quoteAgyTokens(res []string) string {
-	quoted := make([]string, len(res))
-	for i, re := range res {
-		quoted[i] = "'" + strings.ReplaceAll(re, "'", `\x27`) + "'"
-	}
-	return strings.Join(quoted, " ")
 }
 
 func concatSubs(re *syntax.Regexp) []*syntax.Regexp {
@@ -407,8 +298,8 @@ func literalOf(re *syntax.Regexp) (string, bool) {
 	return "", false
 }
 
-// canMatch reports whether re can match any of the characters in chars.
-func canMatch(re *syntax.Regexp, chars string) bool {
+// CanMatch reports whether re can match any of the characters in chars.
+func CanMatch(re *syntax.Regexp, chars string) bool {
 	switch re.Op {
 	case syntax.OpAnyChar:
 		return true
@@ -436,7 +327,7 @@ func canMatch(re *syntax.Regexp, chars string) bool {
 		return false
 	}
 	for _, s := range re.Sub {
-		if canMatch(s, chars) {
+		if CanMatch(s, chars) {
 			return true
 		}
 	}

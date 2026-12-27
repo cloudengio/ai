@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"slices"
@@ -18,7 +18,8 @@ type AgentPermissions struct {
 	Sandbox             SandboxSettings `json:"sandbox,omitempty"`
 }
 
-func (p *AgentPermissions) add(mode RuleMode, rule string) {
+// Add appends rule to the slice corresponding to mode.
+func (p *AgentPermissions) Add(mode RuleMode, rule string) {
 	if rule == "" {
 		return
 	}
@@ -32,15 +33,17 @@ func (p *AgentPermissions) add(mode RuleMode, rule string) {
 	}
 }
 
-func (p *AgentPermissions) finalize() {
-	p.Allow = dedupSorted(p.Allow)
-	p.Ask = dedupSorted(p.Ask)
-	p.Deny = dedupSorted(p.Deny)
-	p.TrustedWorkspaces = dedupSorted(p.TrustedWorkspaces)
-	p.UntrustedWorkspaces = dedupSorted(p.UntrustedWorkspaces)
+// Finalize deduplicates and sorts all rule lists.
+func (p *AgentPermissions) Finalize() {
+	p.Allow = DedupSorted(p.Allow)
+	p.Ask = DedupSorted(p.Ask)
+	p.Deny = DedupSorted(p.Deny)
+	p.TrustedWorkspaces = DedupSorted(p.TrustedWorkspaces)
+	p.UntrustedWorkspaces = DedupSorted(p.UntrustedWorkspaces)
 }
 
-func translateTrustedWorkspaces(rules []TrustedRule, out *AgentPermissions) error {
+// TranslateTrustedWorkspaces normalizes trusted workspace paths into out.
+func TranslateTrustedWorkspaces(rules []TrustedRule, out *AgentPermissions) error {
 	for _, t := range rules {
 		norm, err := normalizeTrustedWorkspacePath(t.Path)
 		if err != nil {
@@ -55,7 +58,8 @@ func translateTrustedWorkspaces(rules []TrustedRule, out *AgentPermissions) erro
 	return nil
 }
 
-func dedupSorted(in []string) []string {
+// DedupSorted returns a sorted, deduplicated copy of in.
+func DedupSorted(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}

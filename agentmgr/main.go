@@ -14,7 +14,9 @@ import (
 	"strings"
 
 	"cloudeng.io/ai/agentmgr/internal/dashboard"
-	"cloudeng.io/ai/agentmgr/internal/perms"
+	"cloudeng.io/ai/agents/agentperms"
+	"cloudeng.io/ai/agents/agentperms/agy"
+	"cloudeng.io/ai/agents/agentperms/claude"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
 	"cloudeng.io/cmdutil/flags"
@@ -158,18 +160,19 @@ func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
 
 	configPrehook := newConfigPrehook(&gf)
 
-	for _, agent := range []string{"claude", "agy"} {
-		cli.Set(agent, "permissions", "merge").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runMerge(ctx, agent, fv.(*mergeFlags), args, rio)
+	for _, a := range []agentperms.Agent{claude.New(), agy.New()} {
+		name := a.Name()
+		cli.Set(name, "permissions", "merge").MustRunner(func(ctx context.Context, fv any, args []string) error {
+			return runMerge(ctx, a, fv.(*mergeFlags), args, rio)
 		}, &mergeFlags{})
-		cli.Set(agent, "permissions", "replace").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runReplace(ctx, agent, fv.(*replaceFlags), args, rio)
+		cli.Set(name, "permissions", "replace").MustRunner(func(ctx context.Context, fv any, args []string) error {
+			return runReplace(ctx, a, fv.(*replaceFlags), args, rio)
 		}, &replaceFlags{})
-		cli.Set(agent, "permissions", "analyze").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runAnalyze(ctx, agent, fv.(*analyzeFlags), args, rio)
+		cli.Set(name, "permissions", "analyze").MustRunner(func(ctx context.Context, fv any, args []string) error {
+			return runAnalyze(ctx, a, fv.(*analyzeFlags), args, rio)
 		}, &analyzeFlags{})
-		cli.Set(agent, "permissions", "show").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runShow(ctx, agent, fv.(*showFlags), args, rio)
+		cli.Set(name, "permissions", "show").MustRunner(func(ctx context.Context, fv any, args []string) error {
+			return runShow(ctx, a, fv.(*showFlags), args, rio)
 		}, &showFlags{})
 	}
 	cli.Set("sessions").MustRunner(func(ctx context.Context, fv any, args []string) error {
@@ -211,65 +214,62 @@ func withKeysPrehook(ctx context.Context) (context.Context, string, subcmd.PostH
 	return ctx, id, postHook, err
 }
 
-func resolveScopePaths(agent string, sf ScopeFlags) (globalPath, localPath string, err error) {
+func resolveScopeTargets(a agentperms.Agent, sf ScopeFlags) (agentperms.ScopeTargets, error) {
 	if sf.GlobalOnly && sf.LocalOnly {
-		return "", "", fmt.Errorf("--global-only and --local-only are mutually exclusive")
+		return agentperms.ScopeTargets{}, fmt.Errorf("--global-only and --local-only are mutually exclusive")
 	}
-	globalPath, localPath, err = perms.ResolveGlobalAndLocalPaths(agent)
+	targets, err := a.ResolvePaths()
 	if err != nil {
-		return "", "", err
+		return agentperms.ScopeTargets{}, err
 	}
 	if sf.GlobalTarget != "" {
-		globalPath = sf.GlobalTarget
+		targets.GlobalPath = sf.GlobalTarget
 	}
 	if sf.LocalTarget != "" {
-		localPath = sf.LocalTarget
+		targets.LocalPath = sf.LocalTarget
 	}
-	return globalPath, localPath, nil
+	if sf.ClaudeState != "" && targets.StatePath != "" {
+		// Only agents that use a state file (claude) honour --claude-json.
+		targets.StatePath = sf.ClaudeState
+	}
+	return targets, nil
 }
 
-func loadAndTranslate(ctx context.Context, agent string, cf CommonFlags, files []string, warnOut io.Writer) (generated *perms.AgentPermissions, globalPath, localPath string, err error) {
-	globalPath, localPath, err = resolveScopePaths(agent, cf.ScopeFlags)
+func loadAndTranslate(ctx context.Context, a agentperms.Agent, cf CommonFlags, files []string, warnOut io.Writer) (*agentperms.AgentPermissions, agentperms.ScopeTargets, error) {
+	targets, err := resolveScopeTargets(a, cf.ScopeFlags)
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
-	policy, err := perms.ParseUnsupportedPolicy(cf.OnUnsupported)
+	policy, err := agentperms.ParseUnsupportedPolicy(cf.OnUnsupported)
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
 	vars, listVars, err := parseVars(cf.Vars.Values, cf.ListVars.Values)
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
 	var builtin []byte
 	if !cf.NoBuiltinRules {
 		builtin = builtinYAML
 	}
-	cfg, err := perms.Load(ctx, files, perms.LoadOptions{
+	cfg, err := agentperms.Load(ctx, files, agentperms.LoadOptions{
 		ExpandEnv:   cf.ExpandEnv,
 		Vars:        vars,
 		ListVars:    listVars,
 		BuiltinYAML: builtin,
 	})
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
-	ir, err := perms.ExtractIR(cfg)
+	ir, err := agentperms.ExtractIR(cfg)
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
-	switch agent {
-	case "claude":
-		generated, err = perms.TranslateClaude(ir, policy, warnOut)
-	case "agy":
-		generated, err = perms.TranslateAgy(ir, policy, warnOut)
-	default:
-		return nil, "", "", fmt.Errorf("unknown agent %q", agent)
-	}
+	generated, err := a.Translate(ir, policy, warnOut)
 	if err != nil {
-		return nil, "", "", err
+		return nil, agentperms.ScopeTargets{}, err
 	}
-	return generated, globalPath, localPath, nil
+	return generated, targets, nil
 }
 
 func parseVars(scalarVals, listVals []string) (map[string]string, map[string][]string, error) {
@@ -300,152 +300,51 @@ func parseVars(scalarVals, listVals []string) (map[string]string, map[string][]s
 	return vars, listVars, nil
 }
 
-func resolveWriteDocs(sf ScopeFlags, globalPath, localPath string) (targetPath string, targetDoc, globalDoc *perms.SettingsDoc, err error) {
-	if sf.GlobalOnly {
-		doc, _, err := perms.LoadSettings(globalPath)
-		return globalPath, doc, nil, err
-	}
-	targetDoc, _, err = perms.LoadSettings(localPath)
+func runMerge(ctx context.Context, a agentperms.Agent, fv *mergeFlags, args []string, rio runnerIO) error {
+	cp, err := agentperms.ParseConflictPolicy(fv.ConflictPolicy)
 	if err != nil {
-		return "", nil, nil, err
+		return err
 	}
+	generated, targets, err := loadAndTranslate(ctx, a, fv.CommonFlags, args, rio.stderr)
+	if err != nil {
+		return err
+	}
+	return a.Merge(targets, generated, agentperms.ApplyOptions{
+		GlobalOnly:     fv.GlobalOnly,
+		LocalOnly:      fv.LocalOnly,
+		DryRun:         fv.DryRun,
+		Backup:         fv.Backup,
+		ConflictPolicy: cp,
+		Stdout:         rio.stdout,
+		WarnOut:        rio.stderr,
+	})
+}
+
+func runReplace(ctx context.Context, a agentperms.Agent, fv *replaceFlags, args []string, rio runnerIO) error {
+	generated, targets, err := loadAndTranslate(ctx, a, fv.CommonFlags, args, rio.stderr)
+	if err != nil {
+		return err
+	}
+	return a.Replace(targets, generated, agentperms.ApplyOptions{
+		GlobalOnly: fv.GlobalOnly,
+		LocalOnly:  fv.LocalOnly,
+		DryRun:     fv.DryRun,
+		Backup:     fv.Backup,
+		ClearAsk:   fv.ClearAsk,
+		Stdout:     rio.stdout,
+		WarnOut:    rio.stderr,
+	})
+}
+
+func loadShowScopes(a agentperms.Agent, sf ScopeFlags, targets agentperms.ScopeTargets) (globalEntry, localEntry *agentperms.ShowScopeEntry, err error) {
 	if !sf.LocalOnly {
-		gDoc, exists, err := perms.LoadSettings(globalPath)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		if exists {
-			globalDoc = gDoc
-		}
-	}
-	return localPath, targetDoc, globalDoc, nil
-}
-
-func runMerge(ctx context.Context, agent string, fv *mergeFlags, args []string, rio runnerIO) error {
-	cp, err := perms.ParseConflictPolicy(fv.ConflictPolicy)
-	if err != nil {
-		return err
-	}
-	generated, globalPath, localPath, err := loadAndTranslate(ctx, agent, fv.CommonFlags, args, rio.stderr)
-	if err != nil {
-		return err
-	}
-	target, targetDoc, globalDoc, err := resolveWriteDocs(fv.ScopeFlags, globalPath, localPath)
-	if err != nil {
-		return err
-	}
-	if err := perms.MergeWithGlobal(targetDoc, globalDoc, generated, cp, rio.stderr); err != nil {
-		return err
-	}
-	if agent == "agy" {
-		if err := perms.MergeAgyTrusted(targetDoc, globalDoc, generated, cp, rio.stderr); err != nil {
-			return err
-		}
-	}
-	if err := perms.ApplySandbox(targetDoc, globalDoc, generated, false, cp, rio.stderr); err != nil {
-		return err
-	}
-	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
-		return err
-	}
-	if agent == "claude" {
-		return applyAndWriteClaudeState(fv.ScopeFlags, generated, false, cp, fv.DryRun, fv.Backup, rio)
-	}
-	return nil
-}
-
-func runReplace(ctx context.Context, agent string, fv *replaceFlags, args []string, rio runnerIO) error {
-	generated, globalPath, localPath, err := loadAndTranslate(ctx, agent, fv.CommonFlags, args, rio.stderr)
-	if err != nil {
-		return err
-	}
-	target, targetDoc, globalDoc, err := resolveWriteDocs(fv.ScopeFlags, globalPath, localPath)
-	if err != nil {
-		return err
-	}
-	if err := perms.ReplaceWithGlobal(targetDoc, globalDoc, generated, fv.ClearAsk, rio.stderr); err != nil {
-		return err
-	}
-	if agent == "agy" {
-		if err := perms.ReplaceAgyTrusted(targetDoc, globalDoc, generated); err != nil {
-			return err
-		}
-	}
-	if err := perms.ApplySandbox(targetDoc, globalDoc, generated, true, perms.ConflictDenyWins, rio.stderr); err != nil {
-		return err
-	}
-	if err := writeOrPrint(targetDoc, target, fv.DryRun, fv.Backup, rio.stdout); err != nil {
-		return err
-	}
-	if agent == "claude" {
-		return applyAndWriteClaudeState(fv.ScopeFlags, generated, true, perms.ConflictDenyWins, fv.DryRun, fv.Backup, rio)
-	}
-	return nil
-}
-
-func resolveClaudeState(sf ScopeFlags) (string, error) {
-	if sf.ClaudeState != "" {
-		return sf.ClaudeState, nil
-	}
-	return perms.ResolveClaudeStatePath()
-}
-
-func applyAndWriteClaudeState(sf ScopeFlags, generated *perms.AgentPermissions, replace bool, cp perms.ConflictPolicy, dryRun, backup bool, rio runnerIO) error {
-	if len(generated.TrustedWorkspaces) == 0 && len(generated.UntrustedWorkspaces) == 0 {
-		return nil
-	}
-	statePath, err := resolveClaudeState(sf)
-	if err != nil {
-		return err
-	}
-	claudeDoc, _, err := perms.LoadSettings(statePath)
-	if err != nil {
-		return err
-	}
-	if err := perms.ApplyClaudeTrusted(claudeDoc, generated, replace, cp, rio.stderr); err != nil {
-		return err
-	}
-	return writeOrPrint(claudeDoc, statePath, dryRun, backup, rio.stdout)
-}
-
-func writeOrPrint(doc *perms.SettingsDoc, target string, dryRun, backup bool, out io.Writer) error {
-	if dryRun {
-		b, err := doc.MarshalIndent()
-		if err != nil {
-			return err
-		}
-		_, err = out.Write(b)
-		return err
-	}
-	return doc.WriteAtomic(target, backup)
-}
-
-func loadShowScopes(agent string, sf ScopeFlags, globalPath, localPath string) (globalEntry, localEntry *perms.ShowScopeEntry, err error) {
-	if !sf.LocalOnly {
-		globalEntry, err = perms.LoadShowScope(agent, globalPath)
+		globalEntry, err = a.LoadScope(targets.GlobalPath, targets.StatePath)
 		if err != nil {
 			return nil, nil, err
 		}
-		if agent == "claude" {
-			statePath, err := resolveClaudeState(sf)
-			if err != nil {
-				return nil, nil, err
-			}
-			claudeDoc, stateExists, err := perms.LoadSettings(statePath)
-			if err != nil {
-				return nil, nil, err
-			}
-			if stateExists {
-				trusted, err := claudeDoc.ExtractClaudeTrustedWorkspaces()
-				if err != nil {
-					return nil, nil, err
-				}
-				globalEntry.TrustedWorkspaces = trusted
-			}
-		}
 	}
 	if !sf.GlobalOnly {
-		localEntry, err = perms.LoadShowScope(agent, localPath)
+		localEntry, err = a.LoadScope(targets.LocalPath, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -453,16 +352,16 @@ func loadShowScopes(agent string, sf ScopeFlags, globalPath, localPath string) (
 	return globalEntry, localEntry, nil
 }
 
-func runAnalyze(ctx context.Context, agent string, fv *analyzeFlags, args []string, rio runnerIO) error {
-	generated, globalPath, localPath, err := loadAndTranslate(ctx, agent, fv.CommonFlags, args, rio.stderr)
+func runAnalyze(ctx context.Context, a agentperms.Agent, fv *analyzeFlags, args []string, rio runnerIO) error {
+	generated, targets, err := loadAndTranslate(ctx, a, fv.CommonFlags, args, rio.stderr)
 	if err != nil {
 		return err
 	}
-	globalEntry, localEntry, err := loadShowScopes(agent, fv.ScopeFlags, globalPath, localPath)
+	globalEntry, localEntry, err := loadShowScopes(a, fv.ScopeFlags, targets)
 	if err != nil {
 		return err
 	}
-	res := perms.AnalyzeScopes(globalEntry, localEntry, generated)
+	res := agentperms.AnalyzeScopes(globalEntry, localEntry, generated)
 	switch fv.Format {
 	case "text":
 		if err := res.FormatText(rio.stdout, fv.Verbose); err != nil {
@@ -473,7 +372,7 @@ func runAnalyze(ctx context.Context, agent string, fv *analyzeFlags, args []stri
 			return err
 		}
 	case "unified":
-		if err := perms.FormatUnified(rio.stdout, globalEntry, localEntry, generated); err != nil {
+		if err := agentperms.FormatUnified(rio.stdout, globalEntry, localEntry, generated); err != nil {
 			return err
 		}
 	default:
@@ -485,20 +384,20 @@ func runAnalyze(ctx context.Context, agent string, fv *analyzeFlags, args []stri
 	return nil
 }
 
-func runShow(ctx context.Context, agent string, fv *showFlags, args []string, rio runnerIO) error {
+func runShow(ctx context.Context, a agentperms.Agent, fv *showFlags, args []string, rio runnerIO) error {
 	if fv.Installed {
 		if len(args) > 0 {
 			return fmt.Errorf("--installed does not accept YAML file arguments")
 		}
-		globalPath, localPath, err := resolveScopePaths(agent, fv.ScopeFlags)
+		targets, err := resolveScopeTargets(a, fv.ScopeFlags)
 		if err != nil {
 			return err
 		}
-		globalEntry, localEntry, err := loadShowScopes(agent, fv.ScopeFlags, globalPath, localPath)
+		globalEntry, localEntry, err := loadShowScopes(a, fv.ScopeFlags, targets)
 		if err != nil {
 			return err
 		}
-		res := &perms.ShowResult{Global: globalEntry, Local: localEntry}
+		res := &agentperms.ShowResult{Global: globalEntry, Local: localEntry}
 		switch fv.Format {
 		case "text":
 			return res.FormatText(rio.stdout)
@@ -512,15 +411,15 @@ func runShow(ctx context.Context, agent string, fv *showFlags, args []string, ri
 	if len(args) == 0 && fv.NoBuiltinRules {
 		return fmt.Errorf("at least one YAML file is required when --no-builtin-rules is set (or pass --installed)")
 	}
-	generated, _, _, err := loadAndTranslate(ctx, agent, fv.CommonFlags, args, rio.stderr)
+	generated, _, err := loadAndTranslate(ctx, a, fv.CommonFlags, args, rio.stderr)
 	if err != nil {
 		return err
 	}
 	switch fv.Format {
 	case "text":
-		return perms.FormatGeneratedText(rio.stdout, generated)
+		return agentperms.FormatGeneratedText(rio.stdout, generated)
 	case "json":
-		return perms.FormatGeneratedJSON(rio.stdout, agent, generated)
+		return a.FormatGeneratedJSON(rio.stdout, generated)
 	default:
 		return fmt.Errorf("invalid --format %q: expected text or json", fv.Format)
 	}

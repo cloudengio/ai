@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package perms
+package agentperms
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/file/localfs"
+	"gopkg.in/yaml.v3"
 )
 
 // RuleLists defines allow, ask, and deny entries.
@@ -43,7 +44,7 @@ func (r RuleLists) forEach(fn func(mode RuleMode, item string) error) error {
 	return nil
 }
 
-// WebConfig defines Claude WebSearch and agy browser subagent URL rules.
+// WebConfig defines web search and browser URL rules.
 type WebConfig struct {
 	Search      string    `yaml:"search,omitempty" json:"search,omitempty"`
 	ExecuteURL  RuleLists `yaml:"execute_url,omitempty" json:"execute_url,omitempty"`
@@ -56,7 +57,7 @@ type Config struct {
 	Ask                []permissions.ActionSpec `yaml:"ask,omitempty" json:"ask,omitempty"`
 	MCP                RuleLists                `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Web                WebConfig                `yaml:"web,omitempty" json:"web,omitempty"`
-	Sandbox            SandboxConfig            `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+	Sandbox            map[string]yaml.Node     `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 }
 
 // LoadOptions configures YAML loading and variable expansion.
@@ -144,10 +145,7 @@ func validateConfig(ctx context.Context, cfg *Config) error {
 	if err := validateMCPConfig(cfg.MCP); err != nil {
 		return err
 	}
-	if err := validateWebConfig(cfg.Web); err != nil {
-		return err
-	}
-	return validateSandboxConfig(cfg.Sandbox)
+	return validateWebConfig(cfg.Web)
 }
 
 func formatListArgs(vals []string) string {
@@ -252,7 +250,7 @@ func validateBrowserTarget(raw string) error {
 	}
 }
 
-// browserACL is the configuration for one of agy's browser permissions.
+// browserACL is the configuration for a browser URL permission.
 type browserACL struct {
 	kind  string
 	rules RuleLists
