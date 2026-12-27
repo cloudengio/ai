@@ -485,9 +485,9 @@ func TestCLIWebUIAndJWT(t *testing.T) {
 		t.Errorf("expected error for non-loopback --listen")
 	}
 
-	// jwt create requires either <key-file> or --keychain-item.
+	// jwt create requires a <key-file> or - argument.
 	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "jwt", "create", "--key-user", "alice", "--key-id", "k1"); err == nil {
-		t.Errorf("expected error when neither <key-file> nor --keychain-item is given")
+		t.Errorf("expected error when no <key-file> is given")
 	}
 
 	// jwt create defaults to post-quantum ML-DSA-44 without --algorithm.

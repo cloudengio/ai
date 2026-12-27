@@ -16,7 +16,6 @@ import (
 	"cloudeng.io/ai/agentmgr/internal/dashboard"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/flags"
-	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"
 )
 
@@ -160,28 +159,10 @@ func validateDashboardFilter(rawAgents []string, surface string) ([]string, erro
 }
 
 func runDashboardJWTCreate(ctx context.Context, fv *dashboardJWTCreateFlags, args []string) error {
-	var keyFile string
-	switch len(args) {
-	case 0:
-		if fv.KeychainItem == "" {
-			return fmt.Errorf("expected <key-file.json> argument or --keychain-item")
-		}
-	case 1:
-		keyFile = args[0]
-	default:
-		return fmt.Errorf("expected at most one <key-file.json> argument, got %d", len(args))
+	if len(args) != 1 {
+		return fmt.Errorf("expected exactly one <key-file.json> or - argument, got %d", len(args))
 	}
-	cfg, _ := cmdutil.ContextValue[dashboard.Config](ctx)
-	if fv.KeychainItem != "" {
-		if _, ok := keyscmd.ReadWriteKeychainFSFromContext(ctx); !ok {
-			var err error
-			ctx, err = dashboard.WithKeychainFS(ctx, cfg.ICloudKeychain)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return jwtcmd.Create(ctx, fv.CreateFlags, keyFile)
+	return jwtcmd.Create(ctx, fv.CreateFlags, args[0])
 }
 
 func runDashboardJWTIssuer(ctx context.Context, fv *dashboardJWTIssuerFlags, _ []string) error {

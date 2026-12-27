@@ -81,8 +81,8 @@ commands:
       - name: create
         summary: Create a new JWT signing key pair (defaults to ML-DSA-44)
         arguments:
-          - '[key-file] - optional path to write the private key JSON file (or use --keychain-item)'
-      - name: issue
+          - '<key-file> - path of the .json file to write the private key to, or - for stdout, eg. to pipe it to cloudeng-keychain write <item> -'
+      - name: issuer
         summary: Run a one-shot HTTP/HTTPS server to issue a signed JWT cookie
   {{range subcmdExtension "config"}}{{.}}
   {{end}}
@@ -182,11 +182,10 @@ func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
 	cli.Set("jwt", "create").MustRunner(func(ctx context.Context, fv any, args []string) error {
 		return runDashboardJWTCreate(ctx, fv.(*dashboardJWTCreateFlags), args)
 	}, &dashboardJWTCreateFlags{})
-	cli.Set("jwt", "create").MustSetPreHooks(configPrehook)
-	cli.Set("jwt", "issue").MustRunner(func(ctx context.Context, fv any, args []string) error {
+	cli.Set("jwt", "issuer").MustRunner(func(ctx context.Context, fv any, args []string) error {
 		return runDashboardJWTIssuer(ctx, fv.(*dashboardJWTIssuerFlags), args)
 	}, &dashboardJWTIssuerFlags{})
-	cli.Set("jwt", "issue").MustSetPreHooks(configPrehook, withKeysPrehook)
+	cli.Set("jwt", "issuer").MustSetPreHooks(configPrehook, withKeysPrehook)
 	cli.Set("config", "show").MustSetPreHooks(configPrehook)
 	return cli
 }

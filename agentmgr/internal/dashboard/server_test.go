@@ -306,26 +306,27 @@ func TestConfigSpec(t *testing.T) {
 	}
 }
 
-func TestJWTCreateKeychainItem(t *testing.T) {
+// TestJWTCreatedKeyInKeychainItem checks that a key written by jwt create,
+// and stored unchanged in a keychain item (as by
+// "agentmgr jwt create ... - | cloudeng-keychain write <item> -"), can be
+// loaded and used for signing.
+func TestJWTCreatedKeyInKeychainItem(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	fs := localfs.New()
-	kctx := keyscmd.ContextWithReadWriteKeychainFS(ctx, fs)
-
-	itemPath := filepath.Join(tmp, "keychain-item.yaml")
-	err := jwtcmd.Create(kctx, jwtcmd.CreateFlags{
-		KeyUser:      "alice",
-		KeyID:        "kc-1",
-		KeychainItem: itemPath,
-	}, "")
-	if err != nil {
-		t.Fatalf("RunJWTCreate(keychain-item): %v", err)
+	keyFile := filepath.Join(tmp, "alice.json")
+	var out strings.Builder
+	if err := jwtcmd.Create(ctx, jwtcmd.CreateFlags{KeyUser: "alice", KeyID: "kc-1"}, keyFile,
+		jwtcmd.WithCreateOutput(&out)); err != nil {
+		t.Fatalf("Create: %v", err)
 	}
-
-	// Verify it can be read back into InMemoryKeyStore and used for signing.
+	// A local filesystem stands in for the keychain: items are file names,
+	// so the key file is used as the keychain item as is.
+	itemPath := keyFile
+	fs := localfs.New()
+	kctx := keyscmd.ContextWithReadOnlyKeychainFS(ctx, fs)
 	ims := keys.NewInMemoryKeyStore()
-	if err := ims.ReadYAML(ctx, fs, itemPath); err != nil {
-		t.Fatalf("ReadYAML from keychain item: %v", err)
+	if err := jwtcmd.LoadKeys(kctx, ims, nil, []string{itemPath}); err != nil {
+		t.Fatalf("LoadKeys from keychain item: %v", err)
 	}
 	sctx := keys.ContextWithKeyStore(ctx, ims)
 	if _, err := jwtutil.SignerForKey(sctx, keys.KeySpec{User: "alice", ID: "kc-1"}); err != nil {
