@@ -9,7 +9,7 @@ import (
 	"io"
 	"slices"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 )
 
 func applyTrusted(claudeDoc *agentperms.SettingsDoc, generated *agentperms.AgentPermissions, replace bool, policy agentperms.ConflictPolicy, warnOut io.Writer) error {

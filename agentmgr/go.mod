@@ -2,10 +2,10 @@ module cloudeng.io/ai/agentmgr
 
 go 1.27.4
 
-replace cloudeng.io/ai/agent => ../agent
+replace cloudeng.io/ai/agents => ../agents
 
 require (
-	cloudeng.io/ai/agent v0.0.0
+	cloudeng.io/ai/agents v0.0.0
 	cloudeng.io/cmdutil v0.0.0-20261218000659-17f9cc62a434
 	cloudeng.io/file v0.0.0-20261218000659-17f9cc62a434
 	cloudeng.io/logging v0.0.0-20261218000659-17f9cc62a434

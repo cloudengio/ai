@@ -1,7 +1,7 @@
-# Package [cloudeng.io/ai/agent/agentperms/claude](https://pkg.go.dev/cloudeng.io/ai/agent/agentperms/claude?tab=doc)
+# Package [cloudeng.io/ai/agents/agentperms/claude](https://pkg.go.dev/cloudeng.io/ai/agents/agentperms/claude?tab=doc)
 
 ```go
-import cloudeng.io/ai/agent/agentperms/claude
+import cloudeng.io/ai/agents/agentperms/claude
 ```
 
 Package claude implements agentperms.Agent for Claude Code.
@@ -28,7 +28,8 @@ New returns a new Claude Code agentperms.Agent.
 func (Agent) FormatGeneratedJSON(w io.Writer, generated *agentperms.AgentPermissions) error
 ```
 FormatGeneratedJSON writes translated permissions in Claude settings.json
-format.
+format, followed by the ~/.claude.json projects entries for any trusted
+workspaces.
 
 
 ```go

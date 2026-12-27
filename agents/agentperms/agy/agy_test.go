@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/ai/agent/agentperms"
-	"cloudeng.io/ai/agent/agentperms/agy"
+	"cloudeng.io/ai/agents/agentperms"
+	"cloudeng.io/ai/agents/agentperms/agy"
 )
 
 func writeTempYAML(t *testing.T, dir, name, content string) string {

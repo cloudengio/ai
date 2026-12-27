@@ -1,7 +1,7 @@
-# Package [cloudeng.io/ai/agent/agentperms/agy](https://pkg.go.dev/cloudeng.io/ai/agent/agentperms/agy?tab=doc)
+# Package [cloudeng.io/ai/agents/agentperms/agy](https://pkg.go.dev/cloudeng.io/ai/agents/agentperms/agy?tab=doc)
 
 ```go
-import cloudeng.io/ai/agent/agentperms/agy
+import cloudeng.io/ai/agents/agentperms/agy
 ```
 
 Package agy implements agentperms.Agent for Antigravity CLI (agy).
@@ -32,9 +32,10 @@ format.
 
 
 ```go
-func (Agent) LoadScope(path, _ string) (*agentperms.ShowScopeEntry, error)
+func (Agent) LoadScope(path, statePath string) (*agentperms.ShowScopeEntry, error)
 ```
-LoadScope loads an agy settings file for display and drift analysis.
+LoadScope loads an agy settings file for display and drift analysis. agy has
+no state file and statePath is ignored.
 
 
 ```go

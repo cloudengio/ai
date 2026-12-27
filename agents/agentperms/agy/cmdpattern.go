@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 	"cloudeng.io/cmdutil/permissions"
 )
 

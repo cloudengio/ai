@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 )
 
 // SandboxConfig defines Claude Code's Bash sandbox settings.

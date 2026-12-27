@@ -13,10 +13,10 @@ import (
 	"os"
 	"strings"
 
-	"cloudeng.io/ai/agent/agentperms"
-	"cloudeng.io/ai/agent/agentperms/agy"
-	"cloudeng.io/ai/agent/agentperms/claude"
 	"cloudeng.io/ai/agentmgr/internal/dashboard"
+	"cloudeng.io/ai/agents/agentperms"
+	"cloudeng.io/ai/agents/agentperms/agy"
+	"cloudeng.io/ai/agents/agentperms/claude"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
 	"cloudeng.io/cmdutil/flags"

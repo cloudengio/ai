@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"slices"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 )
 
 // SandboxConfig defines agy's terminal sandbox and execution mode settings.

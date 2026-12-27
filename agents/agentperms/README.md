@@ -1,7 +1,7 @@
-# Package [cloudeng.io/ai/agent/agentperms](https://pkg.go.dev/cloudeng.io/ai/agent/agentperms?tab=doc)
+# Package [cloudeng.io/ai/agents/agentperms](https://pkg.go.dev/cloudeng.io/ai/agents/agentperms?tab=doc)
 
 ```go
-import cloudeng.io/ai/agent/agentperms
+import cloudeng.io/ai/agents/agentperms
 ```
 
 Package agentperms provides a common permissions IR, YAML loader, settings

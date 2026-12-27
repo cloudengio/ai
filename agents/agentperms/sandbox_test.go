@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 )
 
 var testSandboxSpec = agentperms.SandboxSpec{

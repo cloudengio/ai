@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
 )
 
 func loadIR(t *testing.T, spec string) (*agentperms.IR, error) {

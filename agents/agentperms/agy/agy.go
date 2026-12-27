@@ -15,7 +15,8 @@ import (
 	"slices"
 	"strings"
 
-	"cloudeng.io/ai/agent/agentperms"
+	"cloudeng.io/ai/agents/agentperms"
+	"cloudeng.io/ai/agents/internal/agentimpl"
 	"cloudeng.io/cmdutil/permissions"
 )
 
@@ -44,60 +45,40 @@ func (Agent) ResolvePaths() (agentperms.ScopeTargets, error) {
 // Merge merges generated permissions, trustedWorkspaces, and sandbox settings
 // into the target scope(s).
 func (Agent) Merge(targets agentperms.ScopeTargets, generated *agentperms.AgentPermissions, opts agentperms.ApplyOptions) error {
-	policy, err := opts.ConflictPolicy.Normalize()
-	if err != nil {
-		return err
-	}
-	target, targetDoc, globalDoc, err := agentperms.ResolveWriteDocs(opts.GlobalOnly, opts.LocalOnly, targets.GlobalPath, targets.LocalPath)
-	if err != nil {
-		return err
-	}
-	if err := agentperms.MergeWithGlobal(targetDoc, globalDoc, generated, policy, opts.WarnOut); err != nil {
-		return err
-	}
-	if err := agentperms.MergeTrustedWorkspaces(targetDoc, globalDoc, generated, policy, opts.WarnOut); err != nil {
-		return err
-	}
-	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, false, policy, opts.WarnOut); err != nil {
-		return err
-	}
-	return agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout)
+	return agentimpl.Merge(hooks, targets, generated, opts)
 }
 
 // Replace replaces managed permissions, trustedWorkspaces, and sandbox
 // settings in the target scope(s).
 func (Agent) Replace(targets agentperms.ScopeTargets, generated *agentperms.AgentPermissions, opts agentperms.ApplyOptions) error {
-	target, targetDoc, globalDoc, err := agentperms.ResolveWriteDocs(opts.GlobalOnly, opts.LocalOnly, targets.GlobalPath, targets.LocalPath)
-	if err != nil {
-		return err
-	}
-	if err := agentperms.ReplaceWithGlobal(targetDoc, globalDoc, generated, opts.ClearAsk, opts.WarnOut); err != nil {
-		return err
-	}
-	if err := agentperms.ReplaceTrustedWorkspaces(targetDoc, globalDoc, generated); err != nil {
-		return err
-	}
-	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, true, agentperms.ConflictDenyWins, opts.WarnOut); err != nil {
-		return err
-	}
-	return agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout)
+	return agentimpl.Replace(hooks, targets, generated, opts)
 }
 
-// LoadScope loads an agy settings file for display and drift analysis.
-func (Agent) LoadScope(path, _ string) (*agentperms.ShowScopeEntry, error) {
-	return agentperms.LoadShowScope(path, sandboxSpec)
+// LoadScope loads an agy settings file for display and drift analysis. agy
+// has no state file and statePath is ignored.
+func (Agent) LoadScope(path, statePath string) (*agentperms.ShowScopeEntry, error) {
+	return agentimpl.LoadScope(hooks, path, statePath)
 }
 
 // FormatGeneratedJSON writes translated permissions in agy settings.json format.
 func (Agent) FormatGeneratedJSON(w io.Writer, generated *agentperms.AgentPermissions) error {
-	doc, err := agentperms.BuildGeneratedDoc(sandboxSpec, generated)
-	if err != nil {
-		return err
-	}
-	if len(generated.TrustedWorkspaces) > 0 {
-		doc.SetTrustedWorkspaces(generated.TrustedWorkspaces)
-	}
-	return agentperms.FormatGeneratedJSONDocs(w, doc)
+	return agentimpl.FormatGeneratedJSON(hooks, w, generated)
+}
+
+// hooks describes how agy differs from other agents: its sandbox settings,
+// and that trusted workspaces are kept in the settings file itself.
+var hooks = agentimpl.Hooks{
+	Sandbox: sandboxSpec,
+	ApplyTrusted: func(req agentimpl.TrustRequest) ([]agentimpl.Doc, error) {
+		if req.Replace {
+			return nil, agentperms.ReplaceTrustedWorkspaces(req.TargetDoc, req.GlobalDoc, req.Generated)
+		}
+		return nil, agentperms.MergeTrustedWorkspaces(req.TargetDoc, req.GlobalDoc, req.Generated, req.Policy, req.WarnOut)
+	},
+	FormatTrusted: func(doc *agentperms.SettingsDoc, trusted []string) ([]*agentperms.SettingsDoc, error) {
+		doc.SetTrustedWorkspaces(trusted)
+		return nil, nil
+	},
 }
 
 // Translate converts an IR into Antigravity CLI (agy) permissions rules.

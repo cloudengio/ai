@@ -1,4 +1,4 @@
-module cloudeng.io/ai/agent
+module cloudeng.io/ai/agents
 
 go 1.27.4
 
