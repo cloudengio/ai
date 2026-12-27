@@ -228,7 +228,8 @@ func resolveScopeTargets(a agentperms.Agent, sf ScopeFlags) (agentperms.ScopeTar
 	if sf.LocalTarget != "" {
 		targets.LocalPath = sf.LocalTarget
 	}
-	if sf.ClaudeState != "" {
+	if sf.ClaudeState != "" && targets.StatePath != "" {
+		// Only agents that use a state file (claude) honour --claude-json.
 		targets.StatePath = sf.ClaudeState
 	}
 	return targets, nil
@@ -360,7 +361,7 @@ func runAnalyze(ctx context.Context, a agentperms.Agent, fv *analyzeFlags, args 
 	if err != nil {
 		return err
 	}
-	res := a.Analyze(globalEntry, localEntry, generated)
+	res := agentperms.AnalyzeScopes(globalEntry, localEntry, generated)
 	switch fv.Format {
 	case "text":
 		if err := res.FormatText(rio.stdout, fv.Verbose); err != nil {
@@ -416,7 +417,7 @@ func runShow(ctx context.Context, a agentperms.Agent, fv *showFlags, args []stri
 	}
 	switch fv.Format {
 	case "text":
-		return a.FormatGeneratedText(rio.stdout, generated)
+		return agentperms.FormatGeneratedText(rio.stdout, generated)
 	case "json":
 		return a.FormatGeneratedJSON(rio.stdout, generated)
 	default:

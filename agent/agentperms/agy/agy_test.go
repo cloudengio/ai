@@ -44,7 +44,7 @@ func translate(t *testing.T, spec string, warnOut io.Writer) (*agentperms.AgentP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agy.Translate(ir, agentperms.UnsupportedError, warnOut)
+	return agy.New().Translate(ir, agentperms.UnsupportedError, warnOut)
 }
 
 func mustTranslate(t *testing.T, spec string) *agentperms.AgentPermissions {
@@ -369,4 +369,30 @@ sandbox:
 		_, err := translate(t, "sandbox:\n  "+tc.spec+"\n", nil)
 		expectErrorContaining(t, err, tc.err)
 	}
+}
+
+func TestReplaceTrustedWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	a := agy.New()
+	global := filepath.Join(dir, "global.json")
+	local := filepath.Join(dir, "local.json")
+	if err := os.WriteFile(global, []byte(`{"trustedWorkspaces":["/opt/shared"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte(`{"trustedWorkspaces":["/existing"],"other":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generated := &agentperms.AgentPermissions{
+		Allow:               []string{"command(ls)"},
+		TrustedWorkspaces:   []string{"/opt/shared", "/opt/untrusted", "/workspace/repo"},
+		UntrustedWorkspaces: []string{"/opt/untrusted"},
+	}
+	if err := a.Replace(agentperms.ScopeTargets{GlobalPath: global, LocalPath: local}, generated, agentperms.ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectJSON(t, raw, `{"other":1,"permissions":{"allow":["command(ls)"]},"trustedWorkspaces":["/workspace/repo"]}`)
 }

@@ -31,20 +31,35 @@ func ParseConflictPolicy(s string) (ConflictPolicy, error) {
 	}
 }
 
-// Merge combines generated permissions into doc according to conflictPolicy.
-// If globalDoc is non-nil, rules already present in globalDoc are not
-// duplicated into doc and conflicts with globalDoc are reported/enforced.
+// Normalize returns the policy to apply for p: ConflictDenyWins if p is
+// empty, p itself if it is valid, and an error otherwise.
+func (p ConflictPolicy) Normalize() (ConflictPolicy, error) {
+	switch p {
+	case "":
+		return ConflictDenyWins, nil
+	case ConflictDenyWins, ConflictKeep, ConflictError:
+		return p, nil
+	default:
+		return "", fmt.Errorf("invalid conflict policy %q: expected deny-wins, keep, or error", p)
+	}
+}
+
+// Merge combines generated permissions into doc according to policy, see
+// MergeWithGlobal.
 func Merge(doc *SettingsDoc, generated *AgentPermissions, policy ConflictPolicy, warnOut io.Writer) error {
 	return MergeWithGlobal(doc, nil, generated, policy, warnOut)
 }
 
 // MergeWithGlobal combines generated permissions into doc while consulting
 // globalDoc (when non-nil) to avoid duplicating global rules and to surface
-// conflicts with global permissions.
+// conflicts with global permissions. An empty policy means ConflictDenyWins.
 func MergeWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, policy ConflictPolicy, warnOut io.Writer) error {
+	policy, err := policy.Normalize()
+	if err != nil {
+		return err
+	}
 	effective := generated
 	if globalDoc != nil {
-		var err error
 		effective, err = filterAgainstGlobal(globalDoc, generated, policy, warnOut)
 		if err != nil {
 			return err
@@ -56,8 +71,8 @@ func MergeWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, p
 		return err
 	}
 
-	genDenySet := toSet(effective.Deny)
-	existingDenySet := toSet(deny)
+	genDenySet := ToSet(effective.Deny)
+	existingDenySet := ToSet(deny)
 
 	if allow, err = removeGeneratedDeny("allow", allow, genDenySet, policy, warnOut); err != nil {
 		return err
@@ -77,7 +92,7 @@ func MergeWithGlobal(doc, globalDoc *SettingsDoc, generated *AgentPermissions, p
 	mergedAllow := mergeSlices(allow, genAllow)
 	mergedAsk := mergeSlices(ask, genAsk)
 	mergedDeny := mergeSlices(deny, effective.Deny)
-	askSet := toSet(mergedAsk)
+	askSet := ToSet(mergedAsk)
 	for _, r := range mergedAllow {
 		if askSet[r] {
 			Warnf(warnOut, "notice: rule %q is in both allow and ask, ask takes precedence\n", r)
@@ -92,9 +107,9 @@ func filterAgainstGlobal(globalDoc *SettingsDoc, generated *AgentPermissions, po
 	if err != nil {
 		return nil, err
 	}
-	gAllowSet := toSet(gAllow)
-	gAskSet := toSet(gAsk)
-	gDenySet := toSet(gDeny)
+	gAllowSet := ToSet(gAllow)
+	gAskSet := ToSet(gAsk)
+	gDenySet := ToSet(gDeny)
 
 	if err := checkGlobalAllowConflicts(generated.Deny, gAllowSet, gAskSet, policy, warnOut); err != nil {
 		return nil, err
@@ -175,7 +190,8 @@ func Warnf(w io.Writer, format string, args ...any) {
 	}
 }
 
-func toSet(items []string) map[string]bool {
+// ToSet returns a set containing items.
+func ToSet(items []string) map[string]bool {
 	s := make(map[string]bool, len(items))
 	for _, item := range items {
 		s[item] = true
@@ -194,7 +210,7 @@ func filterOut(items []string, remove map[string]bool) []string {
 }
 
 func mergeSlices(existing, added []string) []string {
-	seen := toSet(existing)
+	seen := ToSet(existing)
 	out := slices.Clone(existing)
 	var extra []string
 	for _, item := range added {
@@ -300,9 +316,9 @@ func AnalyzeScopes(global, local *ShowScopeEntry, generated *AgentPermissions) *
 	}
 
 	res.Conflicts = findConflicts([]modeRules{
-		{"allow", allow, allowScopes, toSet(generated.Allow)},
-		{"ask", ask, askScopes, toSet(generated.Ask)},
-		{"deny", deny, denyScopes, toSet(generated.Deny)},
+		{"allow", allow, allowScopes, ToSet(generated.Allow)},
+		{"ask", ask, askScopes, ToSet(generated.Ask)},
+		{"deny", deny, denyScopes, ToSet(generated.Deny)},
 	})
 	return res
 }
@@ -358,8 +374,8 @@ func combineScopedRules(global, local *ShowScopeEntry, get func(*ShowScopeEntry)
 }
 
 func diffSets(agentRules, yamlRules []string) (agentOnly, yamlOnly, both []string) {
-	agentSet := toSet(agentRules)
-	yamlSet := toSet(yamlRules)
+	agentSet := ToSet(agentRules)
+	yamlSet := ToSet(yamlRules)
 	for r := range agentSet {
 		if yamlSet[r] {
 			both = append(both, r)

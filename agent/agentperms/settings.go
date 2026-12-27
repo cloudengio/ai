@@ -50,9 +50,12 @@ func ResolveWriteDocs(globalOnly, localOnly bool, globalPath, localPath string) 
 }
 
 // WriteOrPrint writes doc atomically to target, or prints formatted JSON to out
-// when dryRun is true.
+// when dryRun is true. A nil out means os.Stdout.
 func WriteOrPrint(doc *SettingsDoc, target string, dryRun, backup bool, out io.Writer) error {
 	if dryRun {
+		if out == nil {
+			out = os.Stdout
+		}
 		b, err := doc.MarshalIndent()
 		if err != nil {
 			return err

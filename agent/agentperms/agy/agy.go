@@ -19,10 +19,6 @@ import (
 	"cloudeng.io/cmdutil/permissions"
 )
 
-func init() {
-	agentperms.Register(New())
-}
-
 // Agent implements agentperms.Agent for Antigravity CLI (agy).
 type Agent struct{}
 
@@ -45,25 +41,24 @@ func (Agent) ResolvePaths() (agentperms.ScopeTargets, error) {
 	}, nil
 }
 
-// Translate converts ir into Antigravity CLI permissions rules.
-func (Agent) Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
-	return Translate(ir, policy, warnOut)
-}
-
 // Merge merges generated permissions, trustedWorkspaces, and sandbox settings
 // into the target scope(s).
 func (Agent) Merge(targets agentperms.ScopeTargets, generated *agentperms.AgentPermissions, opts agentperms.ApplyOptions) error {
+	policy, err := opts.ConflictPolicy.Normalize()
+	if err != nil {
+		return err
+	}
 	target, targetDoc, globalDoc, err := agentperms.ResolveWriteDocs(opts.GlobalOnly, opts.LocalOnly, targets.GlobalPath, targets.LocalPath)
 	if err != nil {
 		return err
 	}
-	if err := agentperms.MergeWithGlobal(targetDoc, globalDoc, generated, opts.ConflictPolicy, opts.WarnOut); err != nil {
+	if err := agentperms.MergeWithGlobal(targetDoc, globalDoc, generated, policy, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := mergeTrusted(targetDoc, globalDoc, generated, opts.ConflictPolicy, opts.WarnOut); err != nil {
+	if err := agentperms.MergeTrustedWorkspaces(targetDoc, globalDoc, generated, policy, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, false, opts.ConflictPolicy, opts.WarnOut); err != nil {
+	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, false, policy, opts.WarnOut); err != nil {
 		return err
 	}
 	return agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout)
@@ -79,7 +74,7 @@ func (Agent) Replace(targets agentperms.ScopeTargets, generated *agentperms.Agen
 	if err := agentperms.ReplaceWithGlobal(targetDoc, globalDoc, generated, opts.ClearAsk, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := replaceTrusted(targetDoc, globalDoc, generated); err != nil {
+	if err := agentperms.ReplaceTrustedWorkspaces(targetDoc, globalDoc, generated); err != nil {
 		return err
 	}
 	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, true, agentperms.ConflictDenyWins, opts.WarnOut); err != nil {
@@ -91,16 +86,6 @@ func (Agent) Replace(targets agentperms.ScopeTargets, generated *agentperms.Agen
 // LoadScope loads an agy settings file for display and drift analysis.
 func (Agent) LoadScope(path, _ string) (*agentperms.ShowScopeEntry, error) {
 	return agentperms.LoadShowScope(path, sandboxSpec)
-}
-
-// Analyze compares installed agy scopes against generated permissions.
-func (Agent) Analyze(global, local *agentperms.ShowScopeEntry, generated *agentperms.AgentPermissions) *agentperms.AnalyzeResult {
-	return agentperms.AnalyzeScopes(global, local, generated)
-}
-
-// FormatGeneratedText writes translated permissions in human-readable form.
-func (Agent) FormatGeneratedText(w io.Writer, generated *agentperms.AgentPermissions) error {
-	return agentperms.FormatGeneratedText(w, generated)
 }
 
 // FormatGeneratedJSON writes translated permissions in agy settings.json format.
@@ -116,7 +101,7 @@ func (Agent) FormatGeneratedJSON(w io.Writer, generated *agentperms.AgentPermiss
 }
 
 // Translate converts an IR into Antigravity CLI (agy) permissions rules.
-func Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
+func (Agent) Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
 	out := &agentperms.AgentPermissions{}
 	diags := slices.Clone(ir.Diagnostics)
 

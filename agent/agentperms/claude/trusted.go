@@ -20,8 +20,8 @@ func applyTrusted(claudeDoc *agentperms.SettingsDoc, generated *agentperms.Agent
 	if err != nil {
 		return err
 	}
-	untrustedSet := toSet(generated.UntrustedWorkspaces)
-	trustedSet := toSet(generated.TrustedWorkspaces)
+	untrustedSet := agentperms.ToSet(generated.UntrustedWorkspaces)
+	trustedSet := agentperms.ToSet(generated.TrustedWorkspaces)
 
 	if err := checkTrustConflicts(existing, generated.TrustedWorkspaces, untrustedSet, policy, warnOut); err != nil {
 		return err
@@ -137,12 +137,4 @@ func setProjectTrust(d *agentperms.SettingsDoc, projectPath string, accepted boo
 	pmap[projectPath] = entry
 	root["projects"] = pmap
 	return nil
-}
-
-func toSet(items []string) map[string]bool {
-	s := make(map[string]bool, len(items))
-	for _, item := range items {
-		s[item] = true
-	}
-	return s
 }

@@ -44,7 +44,7 @@ func translate(t *testing.T, spec string, warnOut io.Writer) (*agentperms.AgentP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return claude.Translate(ir, agentperms.UnsupportedError, warnOut)
+	return claude.New().Translate(ir, agentperms.UnsupportedError, warnOut)
 }
 
 func mustTranslate(t *testing.T, spec string) *agentperms.AgentPermissions {
@@ -151,7 +151,7 @@ allow:
 		t.Fatalf("ExtractIR failed: %v", err)
 	}
 
-	got, err := claude.Translate(ir, agentperms.UnsupportedError, nil)
+	got, err := claude.New().Translate(ir, agentperms.UnsupportedError, nil)
 	if err != nil {
 		t.Fatalf("Translate failed: %v", err)
 	}
@@ -189,12 +189,12 @@ allow:
 		t.Fatal(err)
 	}
 
-	if _, err := claude.Translate(ir, agentperms.UnsupportedError, nil); err == nil {
+	if _, err := claude.New().Translate(ir, agentperms.UnsupportedError, nil); err == nil {
 		t.Fatal("expected error in strict unsupported mode")
 	}
 
 	var warnBuf bytes.Buffer
-	got, err := claude.Translate(ir, agentperms.UnsupportedWarn, &warnBuf)
+	got, err := claude.New().Translate(ir, agentperms.UnsupportedWarn, &warnBuf)
 	if err != nil {
 		t.Fatalf("unexpected error in warn mode: %v", err)
 	}
@@ -206,7 +206,7 @@ allow:
 	}
 
 	warnBuf.Reset()
-	if _, err := claude.Translate(ir, agentperms.UnsupportedIgnore, &warnBuf); err != nil {
+	if _, err := claude.New().Translate(ir, agentperms.UnsupportedIgnore, &warnBuf); err != nil {
 		t.Fatalf("unexpected error in ignore mode: %v", err)
 	}
 	if warnBuf.Len() != 0 {
@@ -440,4 +440,64 @@ sandbox:
 		t.Errorf("unexpected warnings: %q", got)
 	}
 	_ = newDoc(t, "{}")
+}
+
+func TestReplaceTrustedWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	a := claude.New()
+	generated := &agentperms.AgentPermissions{
+		Allow:               []string{"Bash(ls *)"},
+		TrustedWorkspaces:   []string{"/opt/shared", "/workspace/repo"},
+		UntrustedWorkspaces: []string{"/opt/untrusted"},
+	}
+	local := filepath.Join(dir, "settings.local.json")
+	claudeJSON := filepath.Join(dir, "claude.json")
+	if err := os.WriteFile(claudeJSON, []byte(`{"numStartups":3,"projects":{
+		"/opt/untrusted":{"hasTrustDialogAccepted":true},
+		"/other":{"hasTrustDialogAccepted":true,"lastCost":1.5},
+		"/opt/shared":{"hasTrustDialogAccepted":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targets := agentperms.ScopeTargets{LocalPath: local, StatePath: claudeJSON}
+	if err := a.Replace(targets, generated, agentperms.ApplyOptions{LocalOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(claudeJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace leaves exactly the generated workspaces trusted, while
+	// preserving unrelated fields.
+	expectJSON(t, raw, `{"numStartups":3,"projects":{
+		"/opt/untrusted":{"hasTrustDialogAccepted":false},
+		"/other":{"hasTrustDialogAccepted":false,"lastCost":1.5},
+		"/opt/shared":{"hasTrustDialogAccepted":true},
+		"/workspace/repo":{"hasTrustDialogAccepted":true}}}`)
+	raw, err = os.ReadFile(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectJSON(t, raw, `{"permissions":{"allow":["Bash(ls *)"]}}`)
+}
+
+func TestMergeValidatesStateBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	local := filepath.Join(dir, "settings.local.json")
+	claudeJSON := filepath.Join(dir, "claude.json")
+	if err := os.WriteFile(claudeJSON, []byte(`{"projects":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generated := &agentperms.AgentPermissions{
+		Allow:             []string{"Bash(ls *)"},
+		TrustedWorkspaces: []string{"/workspace/repo"},
+	}
+	targets := agentperms.ScopeTargets{LocalPath: local, StatePath: claudeJSON}
+	for _, apply := range []func(agentperms.ScopeTargets, *agentperms.AgentPermissions, agentperms.ApplyOptions) error{
+		claude.New().Merge, claude.New().Replace,
+	} {
+		expectErrorContaining(t, apply(targets, generated, agentperms.ApplyOptions{LocalOnly: true}), "projects: expected object")
+		if _, err := os.Stat(local); !os.IsNotExist(err) {
+			t.Fatalf("settings file should not have been written: %v", err)
+		}
+	}
 }

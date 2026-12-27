@@ -183,7 +183,12 @@ func (d *SettingsDoc) set(s SandboxSetting) error {
 // generated are removed. Otherwise lists are combined, and policy determines
 // what happens to a value that would loosen the one in effect: ConflictDenyWins
 // leaves it as is, ConflictError returns an error and ConflictKeep applies it.
+// An empty policy means ConflictDenyWins.
 func ApplySandbox(doc, globalDoc *SettingsDoc, spec SandboxSpec, generated *AgentPermissions, replace bool, policy ConflictPolicy, warnOut io.Writer) error {
+	policy, err := policy.Normalize()
+	if err != nil {
+		return err
+	}
 	for _, s := range generated.Sandbox {
 		local, inLocal, err := doc.sandboxSetting(spec, s.Key)
 		if err != nil {
@@ -198,7 +203,7 @@ func ApplySandbox(doc, globalDoc *SettingsDoc, spec SandboxSpec, generated *Agen
 		}
 		if items, ok := s.list(); ok {
 			globalItems, _ := global.list()
-			items = filterOut(items, toSet(globalItems))
+			items = filterOut(items, ToSet(globalItems))
 			if !replace {
 				existing, _ := local.list()
 				items = mergeSlices(existing, items)

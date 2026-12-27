@@ -7,13 +7,9 @@
 package agentperms
 
 import (
-	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
-	"sync"
 )
 
 // ScopeTargets holds the resolved config and optional state file paths for an agent.
@@ -23,7 +19,9 @@ type ScopeTargets struct {
 	StatePath  string // optional extra state file
 }
 
-// ApplyOptions controls Merge and Replace operations.
+// ApplyOptions controls Merge and Replace operations. The zero value is safe
+// to use: an empty ConflictPolicy means ConflictDenyWins, and nil writers
+// mean that dry-run output goes to os.Stdout and warnings are discarded.
 type ApplyOptions struct {
 	GlobalOnly     bool
 	LocalOnly      bool
@@ -57,67 +55,36 @@ type Agent interface {
 	// for display and drift analysis.
 	LoadScope(path, statePath string) (*ShowScopeEntry, error)
 
-	// Analyze compares installed global and local scopes against generated rules.
-	Analyze(global, local *ShowScopeEntry, generated *AgentPermissions) *AnalyzeResult
-
-	// FormatGeneratedText writes translated permissions in human-readable form.
-	FormatGeneratedText(w io.Writer, generated *AgentPermissions) error
-
 	// FormatGeneratedJSON writes translated permissions as indented JSON.
 	FormatGeneratedJSON(w io.Writer, generated *AgentPermissions) error
 }
 
-var (
-	registryMu sync.RWMutex
-	registry   = map[string]Agent{}
-)
-
-// Register registers an Agent implementation by its Name().
-func Register(a Agent) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	registry[a.Name()] = a
-}
-
-// Lookup returns a registered Agent by name.
-func Lookup(name string) (Agent, error) {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	a, ok := registry[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown agent %q", name)
-	}
-	return a, nil
-}
-
-// Names returns the sorted names of all registered agents.
-func Names() []string {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	return slices.Sorted(maps.Keys(registry))
-}
-
-// FindRepoRelative searches the current working directory and its ancestors (up
-// to and including a .git root) for rel, returning rel as-is if not found.
+// FindRepoRelative returns the path of rel in the current working directory
+// or the nearest of its ancestors that contains it, stopping at the root of
+// the enclosing git repository (a directory containing .git). If rel is not
+// found, it returns rel joined to the repository root, or rel itself if the
+// working directory is not within a git repository.
 func FindRepoRelative(rel string) string {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return rel
 	}
-	dir := cwd
+	return findRepoRelative(cwd, rel)
+}
+
+func findRepoRelative(dir, rel string) string {
 	for {
 		candidate := filepath.Join(dir, rel)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
 		}
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			break
+			return candidate
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			break
+			return rel
 		}
 		dir = parent
 	}
-	return rel
 }

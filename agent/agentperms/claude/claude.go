@@ -17,10 +17,6 @@ import (
 	"cloudeng.io/cmdutil/permissions"
 )
 
-func init() {
-	agentperms.Register(New())
-}
-
 // Agent implements agentperms.Agent for Claude Code.
 type Agent struct{}
 
@@ -44,28 +40,28 @@ func (Agent) ResolvePaths() (agentperms.ScopeTargets, error) {
 	}, nil
 }
 
-// Translate converts ir into Claude Code permissions rules.
-func (Agent) Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
-	return Translate(ir, policy, warnOut)
-}
-
 // Merge merges generated permissions into the target scope(s) and applies
 // trusted workspaces to ~/.claude.json.
 func (Agent) Merge(targets agentperms.ScopeTargets, generated *agentperms.AgentPermissions, opts agentperms.ApplyOptions) error {
+	policy, err := opts.ConflictPolicy.Normalize()
+	if err != nil {
+		return err
+	}
 	target, targetDoc, globalDoc, err := agentperms.ResolveWriteDocs(opts.GlobalOnly, opts.LocalOnly, targets.GlobalPath, targets.LocalPath)
 	if err != nil {
 		return err
 	}
-	if err := agentperms.MergeWithGlobal(targetDoc, globalDoc, generated, opts.ConflictPolicy, opts.WarnOut); err != nil {
+	if err := agentperms.MergeWithGlobal(targetDoc, globalDoc, generated, policy, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, false, opts.ConflictPolicy, opts.WarnOut); err != nil {
+	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, false, policy, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout); err != nil {
+	statePath, stateDoc, err := prepareState(targets.StatePath, generated, false, policy, opts.WarnOut)
+	if err != nil {
 		return err
 	}
-	return applyAndWriteState(targets.StatePath, generated, false, opts)
+	return writeDocs(target, targetDoc, statePath, stateDoc, opts)
 }
 
 // Replace replaces managed permissions in the target scope(s) and updates
@@ -81,39 +77,51 @@ func (Agent) Replace(targets agentperms.ScopeTargets, generated *agentperms.Agen
 	if err := agentperms.ApplySandbox(targetDoc, globalDoc, sandboxSpec, generated, true, agentperms.ConflictDenyWins, opts.WarnOut); err != nil {
 		return err
 	}
-	if err := agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout); err != nil {
+	statePath, stateDoc, err := prepareState(targets.StatePath, generated, true, agentperms.ConflictDenyWins, opts.WarnOut)
+	if err != nil {
 		return err
 	}
-	return applyAndWriteState(targets.StatePath, generated, true, opts)
+	return writeDocs(target, targetDoc, statePath, stateDoc, opts)
 }
 
-func applyAndWriteState(statePath string, generated *agentperms.AgentPermissions, replace bool, opts agentperms.ApplyOptions) error {
+// prepareState loads ~/.claude.json (or statePath) and applies the generated
+// trusted workspaces to it. It returns a nil document if there are none, so
+// that all validation is complete before any file is written.
+func prepareState(statePath string, generated *agentperms.AgentPermissions, replace bool, policy agentperms.ConflictPolicy, warnOut io.Writer) (string, *agentperms.SettingsDoc, error) {
 	if len(generated.TrustedWorkspaces) == 0 && len(generated.UntrustedWorkspaces) == 0 {
-		return nil
+		return "", nil, nil
 	}
 	if statePath == "" {
 		t, err := New().ResolvePaths()
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		statePath = t.StatePath
 	}
-	claudeDoc, _, err := agentperms.LoadSettings(statePath)
+	stateDoc, _, err := agentperms.LoadSettings(statePath)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := applyTrusted(stateDoc, generated, replace, policy, warnOut); err != nil {
+		return "", nil, err
+	}
+	return statePath, stateDoc, nil
+}
+
+func writeDocs(target string, targetDoc *agentperms.SettingsDoc, statePath string, stateDoc *agentperms.SettingsDoc, opts agentperms.ApplyOptions) error {
+	if err := agentperms.WriteOrPrint(targetDoc, target, opts.DryRun, opts.Backup, opts.Stdout); err != nil {
 		return err
 	}
-	cp := opts.ConflictPolicy
-	if replace {
-		cp = agentperms.ConflictDenyWins
+	if stateDoc == nil {
+		return nil
 	}
-	if err := applyTrusted(claudeDoc, generated, replace, cp, opts.WarnOut); err != nil {
-		return err
-	}
-	return agentperms.WriteOrPrint(claudeDoc, statePath, opts.DryRun, opts.Backup, opts.Stdout)
+	return agentperms.WriteOrPrint(stateDoc, statePath, opts.DryRun, opts.Backup, opts.Stdout)
 }
 
 // LoadScope loads a Claude settings file and, when statePath is non-empty,
-// merges trusted projects from ~/.claude.json into the entry.
+// adds the trusted projects from ~/.claude.json (those with
+// hasTrustDialogAccepted set) to the entry's TrustedWorkspaces, which are
+// otherwise taken from the settings file's own trustedWorkspaces key.
 func (Agent) LoadScope(path, statePath string) (*agentperms.ShowScopeEntry, error) {
 	entry, err := agentperms.LoadShowScope(path, sandboxSpec)
 	if err != nil {
@@ -136,16 +144,6 @@ func (Agent) LoadScope(path, statePath string) (*agentperms.ShowScopeEntry, erro
 	return entry, nil
 }
 
-// Analyze compares installed Claude scopes against generated permissions.
-func (Agent) Analyze(global, local *agentperms.ShowScopeEntry, generated *agentperms.AgentPermissions) *agentperms.AnalyzeResult {
-	return agentperms.AnalyzeScopes(global, local, generated)
-}
-
-// FormatGeneratedText writes translated permissions in human-readable form.
-func (Agent) FormatGeneratedText(w io.Writer, generated *agentperms.AgentPermissions) error {
-	return agentperms.FormatGeneratedText(w, generated)
-}
-
 // FormatGeneratedJSON writes translated permissions in Claude settings.json format.
 func (Agent) FormatGeneratedJSON(w io.Writer, generated *agentperms.AgentPermissions) error {
 	doc, err := agentperms.BuildGeneratedDoc(sandboxSpec, generated)
@@ -165,7 +163,7 @@ func (Agent) FormatGeneratedJSON(w io.Writer, generated *agentperms.AgentPermiss
 }
 
 // Translate converts an IR into Claude Code permissions rules.
-func Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
+func (Agent) Translate(ir *agentperms.IR, policy agentperms.UnsupportedPolicy, warnOut io.Writer) (*agentperms.AgentPermissions, error) {
 	out := &agentperms.AgentPermissions{}
 	diags := slices.Clone(ir.Diagnostics)
 
