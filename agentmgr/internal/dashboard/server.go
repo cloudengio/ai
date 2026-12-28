@@ -40,9 +40,13 @@ type WebServer struct {
 
 // NewWebServer creates a WebServer initialized with an initial Scan().
 func NewWebServer(scanner *Scanner) *WebServer {
+	var latest Snapshot
+	if scanner.Scan(context.Background()) {
+		latest = scanner.Data()
+	}
 	return &WebServer{
 		scanner: scanner,
-		latest:  scanner.Scan(),
+		latest:  latest,
 		subs:    make(map[chan Snapshot]struct{}),
 	}
 }
@@ -253,9 +257,13 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 func startWatcher(ctx context.Context, scanner *Scanner, ws *WebServer) func() {
 	watchCtx, watchCancel := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
+	watcher := NewWatcher(scanner)
 	go func() {
 		defer close(watchDone)
-		if err := scanner.Watch(watchCtx, ws.Publish); err != nil && !errors.Is(err, context.Canceled) {
+		for snap := range watcher.Watch(watchCtx) {
+			ws.Publish(snap)
+		}
+		if err := watcher.Err(); err != nil && !errors.Is(err, context.Canceled) {
 			ctxlog.Error(ctx, "dashboard watcher stopped", "error", err)
 		}
 	}()

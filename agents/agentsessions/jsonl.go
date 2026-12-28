@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package dashboard
+package agentsessions
 
 import (
 	"bufio"
@@ -11,16 +11,30 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
+	"time"
 )
 
-// incrementalJSONL reads appended lines from a growing JSONL file, resetting
+// IncrementalJSONL reads appended lines from a growing JSONL file, resetting
 // to offset 0 if the file shrinks (truncation or replacement).
-type incrementalJSONL struct {
+type IncrementalJSONL struct {
 	path   string
 	offset int64
 }
 
-func (r *incrementalJSONL) readAppended(onReset func(), onLine func([]byte)) error {
+// NewIncrementalJSONL creates an IncrementalJSONL reader for path.
+func NewIncrementalJSONL(path string) *IncrementalJSONL {
+	return &IncrementalJSONL{path: path}
+}
+
+// Path returns the path of the JSONL file.
+func (r *IncrementalJSONL) Path() string {
+	return r.path
+}
+
+// ReadAppended reads newly appended non-empty lines since the last call, invoking
+// onReset if the file was truncated or removed.
+func (r *IncrementalJSONL) ReadAppended(onReset func(), onLine func([]byte)) error {
 	f, hasNew, err := r.openAtOffset(onReset)
 	if err != nil || !hasNew {
 		return err
@@ -45,7 +59,7 @@ func (r *incrementalJSONL) readAppended(onReset func(), onLine func([]byte)) err
 	}
 }
 
-func (r *incrementalJSONL) openAtOffset(onReset func()) (*os.File, bool, error) {
+func (r *IncrementalJSONL) openAtOffset(onReset func()) (*os.File, bool, error) {
 	f, err := os.Open(r.path) //#nosec G304 -- reading local agent history file
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -73,7 +87,7 @@ func (r *incrementalJSONL) openAtOffset(onReset func()) (*os.File, bool, error) 
 	return f, true, nil
 }
 
-func (r *incrementalJSONL) reset(onReset func()) {
+func (r *IncrementalJSONL) reset(onReset func()) {
 	if r.offset != 0 {
 		r.offset = 0
 		if onReset != nil {
@@ -82,9 +96,9 @@ func (r *incrementalJSONL) reset(onReset func()) {
 	}
 }
 
-// tailJSONLReverse reads path backwards in chunks from EOF, calling match on
+// TailJSONLReverse reads path backwards in chunks from EOF, calling match on
 // each non-empty line from newest to oldest until match returns true.
-func tailJSONLReverse(path string, match func(line []byte) bool) error {
+func TailJSONLReverse(path string, match func(line []byte) bool) error {
 	f, err := os.Open(path) //#nosec G304 -- reading local agent transcript
 	if err != nil {
 		return err
@@ -141,4 +155,47 @@ func slicesCloneBytes(b []byte) []byte {
 	out := make([]byte, len(b))
 	copy(out, b)
 	return out
+}
+
+// TruncateRunes truncates s to at most maxLen runes, appending an ellipsis if
+// truncated.
+func TruncateRunes(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 1 {
+		return "…"
+	}
+	return string(r[:maxLen-1]) + "…"
+}
+
+// EarliestTime returns the earlier of a and b, ignoring zero times.
+func EarliestTime(a, b time.Time) time.Time {
+	if a.IsZero() {
+		return b
+	}
+	if b.IsZero() || a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// LatestTime returns the later of a and b, ignoring zero times.
+func LatestTime(a, b time.Time) time.Time {
+	if a.IsZero() {
+		return b
+	}
+	if b.IsZero() || a.After(b) {
+		return a
+	}
+	return b
+}
+
+// NormalizeSpaces collapses runs of whitespace into single spaces.
+func NormalizeSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

@@ -4,7 +4,7 @@
 
 //go:build darwin || linux
 
-package dashboard
+package agentsessions
 
 import (
 	"context"
@@ -13,15 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// isProcessAlive checks whether pid exists and, if procStart is non-empty,
+// IsProcessAlive checks whether pid exists and, if procStart is non-empty,
 // whether its OS start time matches procStart to guard against PID reuse.
-func isProcessAlive(pid int, procStart string) bool {
+func IsProcessAlive(pid int, procStart string) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -37,15 +36,15 @@ func isProcessAlive(pid int, procStart string) bool {
 	if err != nil {
 		return false
 	}
-	actual := normalizeSpaces(string(out))
-	expected := normalizeSpaces(procStart)
+	actual := NormalizeSpaces(string(out))
+	expected := NormalizeSpaces(procStart)
 	if actual == "" {
 		return false
 	}
 	if actual == expected {
 		return true
 	}
-	// Claude Code writes procStart in UTC (time.ANSIC) while ps outputs local time.
+	// Some agents write procStart in UTC (time.ANSIC) while ps outputs local time.
 	if actLocal, err := time.ParseInLocation(time.ANSIC, actual, time.Local); err == nil {
 		if expUTC, err := time.ParseInLocation(time.ANSIC, expected, time.UTC); err == nil {
 			diff := actLocal.Sub(expUTC)
@@ -55,12 +54,8 @@ func isProcessAlive(pid int, procStart string) bool {
 	return false
 }
 
-func normalizeSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// isLockHeld probes path using fcntl(F_GETLK) without acquiring a lock.
-func isLockHeld(path string) (bool, error) {
+// IsLockHeld probes path using fcntl(F_GETLK) without acquiring a lock.
+func IsLockHeld(path string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY, 0) //#nosec G304 -- probing local presence lock file
 	if err != nil {
 		return false, err

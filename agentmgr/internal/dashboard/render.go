@@ -42,21 +42,21 @@ func RenderText(w io.Writer, snap Snapshot, homeDir string, width int) error {
 	}
 	for _, s := range snap.Sessions {
 		ts := "-"
-		if !s.LastPromptTime.IsZero() {
-			ts = s.LastPromptTime.Local().Format("2006-01-02 15:04:05")
+		if !s.LastPromptTime().IsZero() {
+			ts = s.LastPromptTime().Local().Format("2006-01-02 15:04:05")
 		}
-		dir := shortenHome(s.WorkingDir, homeDir)
+		dir := shortenHome(s.WorkingDir(), homeDir)
 		if dir == "" {
 			dir = "-"
 		}
-		prompt := singleLine(s.LastPrompt)
+		prompt := singleLine(s.LastPrompt())
 		if width > 0 {
 			// Reserve approximate width for fixed columns (~68 chars) when truncating.
 			maxPrompt := max(width-len(dir)-52, 20)
 			prompt = truncateRunes(prompt, maxPrompt)
 		}
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			s.Agent, s.Surface, s.State, ts, dir, prompt); err != nil {
+			s.Agent(), s.Surface(), s.State(), ts, dir, prompt); err != nil {
 			return err
 		}
 	}

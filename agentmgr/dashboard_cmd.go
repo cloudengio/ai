@@ -50,13 +50,13 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 	if fv.Format != "text" && fv.Format != "json" {
 		return fmt.Errorf("unsupported --format %q: must be text or json", fv.Format)
 	}
-	agents, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
+	agents, surfaces, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
 	if err != nil {
 		return err
 	}
 	home, scanner, err := newDashboardScanner(dashboard.Filter{
 		Agents:       agents,
-		Surface:      fv.Surface,
+		Surfaces:     surfaces,
 		IncludeEnded: fv.ShowEnded,
 		Since:        fv.Since,
 		Started:      fv.Started,
@@ -74,28 +74,27 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 	}
 
 	if !fv.Watch {
-		return render(scanner.Scan())
+		defer func() { _ = scanner.Close() }()
+		if scanner.Scan(ctx) {
+			return render(scanner.Data())
+		}
+		return scanner.Err()
 	}
 
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var renderErr error
-	err = scanner.Watch(watchCtx, func(snap dashboard.Snapshot) {
+	watcher := dashboard.NewWatcher(scanner)
+	for snap := range watcher.Watch(watchCtx) {
 		if fv.Format == "text" {
 			if _, werr := fmt.Fprint(rio.stdout, "\033[H\033[2J"); werr != nil {
-				renderErr = werr
-				cancel()
-				return
+				return werr
 			}
 		}
 		if rerr := render(snap); rerr != nil {
-			renderErr = rerr
-			cancel()
+			return rerr
 		}
-	})
-	if renderErr != nil {
-		return renderErr
 	}
+	err = watcher.Err()
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -103,13 +102,13 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 }
 
 func runWebUI(ctx context.Context, fv *webuiFlags, _ []string, _ runnerIO) error {
-	agents, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
+	agents, surfaces, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
 	if err != nil {
 		return err
 	}
 	_, scanner, err := newDashboardScanner(dashboard.Filter{
 		Agents:       agents,
-		Surface:      fv.Surface,
+		Surfaces:     surfaces,
 		IncludeEnded: true,
 	})
 	if err != nil {
@@ -136,7 +135,7 @@ func newDashboardScanner(filter dashboard.Filter) (string, *dashboard.Scanner, e
 	return home, scanner, nil
 }
 
-func validateDashboardFilter(rawAgents []string, surface string) ([]string, error) {
+func validateDashboardFilter(rawAgents []string, surface string) ([]string, []dashboard.Surface, error) {
 	var agents []string
 	for _, a := range rawAgents {
 		name := strings.ToLower(strings.TrimSpace(a))
@@ -144,18 +143,22 @@ func validateDashboardFilter(rawAgents []string, surface string) ([]string, erro
 		case dashboard.AgentClaude, dashboard.AgentAgy:
 			agents = append(agents, name)
 		default:
-			return nil, fmt.Errorf("unsupported --agents %q: must be claude or agy", a)
+			return nil, nil, fmt.Errorf("unsupported --agents %q: must be claude or agy", a)
 		}
 	}
 	if len(agents) == 0 {
 		agents = []string{dashboard.AgentClaude, dashboard.AgentAgy}
 	}
-	switch strings.ToLower(surface) {
-	case "", dashboard.SurfaceCLI, dashboard.SurfaceVSCode, dashboard.SurfaceApp:
-	default:
-		return nil, fmt.Errorf("unsupported --surface %q: must be cli, vscode, or app", surface)
+	var surfaces []dashboard.Surface
+	if s := dashboard.Surface(strings.ToLower(surface)); s != "" {
+		switch s {
+		case dashboard.SurfaceCLI, dashboard.SurfaceVSCode, dashboard.SurfaceApp:
+			surfaces = []dashboard.Surface{s}
+		default:
+			return nil, nil, fmt.Errorf("unsupported --surface %q: must be cli, vscode, or app", surface)
+		}
 	}
-	return agents, nil
+	return agents, surfaces, nil
 }
 
 func runDashboardJWTCreate(ctx context.Context, fv *dashboardJWTCreateFlags, args []string) error {

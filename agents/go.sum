@@ -14,8 +14,12 @@ cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8 h1:SCLIYyuAL2CnPB+BZwLzzl
 cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8/go.mod h1:OPhljfJZEGTRX5NpmWfijW/VBwzaqy4Wpt2ILV2NrPM=
 cloudeng.io/sys v0.0.0-20261218000659-17f9cc62a434 h1:83uehAMiqYn0IGbkDkzCtXEprhzcRCGyXBEpZgIrBqA=
 cloudeng.io/sys v0.0.0-20261218000659-17f9cc62a434/go.mod h1:YT4EyLjLMyO9MS45k1BklS2aTS7bMpMecTOGEJMGNtY=
+cloudeng.io/types v0.0.0-20261218000659-17f9cc62a434 h1:9uF3UN+I3SgkEtg6/kUmBVhcWDP//EdLDRSTRG6TnII=
+cloudeng.io/types v0.0.0-20261218000659-17f9cc62a434/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1 h1:0XSLc+f3zzTUH6YUOnFVyrvgUV9NaYX3XADo7sTKRwU=
 cloudeng.io/windows v0.0.0-20261213010356-000921b92db1/go.mod h1:k4MEv1dvcwcYwDge97XFZc51WIPG3NHyQhELs2EWMRM=
+github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
+github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=

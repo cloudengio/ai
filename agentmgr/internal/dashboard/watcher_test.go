@@ -20,14 +20,14 @@ func TestRenderTextAndJSON(t *testing.T) {
 	snap := Snapshot{
 		GeneratedAt: ts,
 		Sessions: []Session{
-			{
-				Agent:          AgentClaude,
-				Surface:        SurfaceVSCode,
-				SessionID:      "s1",
-				State:          StateBusy,
-				WorkingDir:     "/Users/alice/dev/repo",
-				LastPrompt:     "line1\nline2   extra",
-				LastPromptTime: ts,
+			SessionInfo{
+				AgentName:    AgentClaude,
+				SurfaceType:  SurfaceVSCode,
+				ID:           "s1",
+				SessionState: StateBusy,
+				Dir:          "/Users/alice/dev/repo",
+				Prompt:       "line1\nline2   extra",
+				PromptTime:   ts,
 			},
 		},
 		Errors: []SourceError{{Source: "/tmp/bad", Err: "permission denied"}},
@@ -67,15 +67,15 @@ func TestScannerWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	watcher := NewWatcher(scanner)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	updates := make(chan Snapshot, 8)
-	done := make(chan error, 1)
 	go func() {
-		done <- scanner.Watch(ctx, func(s Snapshot) {
+		for s := range watcher.Watch(ctx) {
 			updates <- s
-		})
+		}
 	}()
 
 	// Initial empty snapshot.
@@ -97,9 +97,9 @@ func TestScannerWatch(t *testing.T) {
 	for {
 		select {
 		case s := <-updates:
-			if len(s.Sessions) == 1 && s.Sessions[0].SessionID == "s-watch" {
+			if len(s.Sessions) == 1 && s.Sessions[0].SessionID() == "s-watch" {
 				cancel()
-				if err := <-done; err != nil {
+				if err := watcher.Err(); err != nil {
 					t.Fatalf("Watch returned error: %v", err)
 				}
 				return

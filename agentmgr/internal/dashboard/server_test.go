@@ -125,14 +125,14 @@ func TestJWTCreateAndSecuredWebServer(t *testing.T) {
 			ws := NewWebServer(scanner)
 			ws.Publish(Snapshot{
 				GeneratedAt: time.Now().UTC(),
-				Sessions: []Session{{
-					Agent:          AgentClaude,
-					Surface:        SurfaceCLI,
-					SessionID:      "s1",
-					WorkingDir:     "/tmp/proj",
-					LastPrompt:     "hello world",
-					LastPromptTime: time.Now().UTC(),
-					State:          StateActive,
+				Sessions: []Session{SessionInfo{
+					AgentName:    AgentClaude,
+					SurfaceType:  SurfaceCLI,
+					ID:           "s1",
+					Dir:          "/tmp/proj",
+					Prompt:       "hello world",
+					PromptTime:   time.Now().UTC(),
+					SessionState: StateActive,
 				}},
 			})
 
@@ -218,7 +218,7 @@ func verifySecuredEndpoints(t *testing.T, baseURL string, validCookie, wrongCook
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatalf("decode /api/sessions: %v", err)
 	}
-	if len(got.Sessions) != 1 || got.Sessions[0].LastPrompt != "hello world" {
+	if len(got.Sessions) != 1 || got.Sessions[0].LastPrompt() != "hello world" {
 		t.Errorf("unexpected snapshot: %+v", got)
 	}
 }
@@ -278,14 +278,14 @@ func testSSEStream(t *testing.T, baseURL string, cookie *http.Cookie, ws *WebSer
 
 	ws.Publish(Snapshot{
 		GeneratedAt: time.Now().UTC(),
-		Sessions: []Session{{
-			Agent:          AgentAgy,
-			Surface:        SurfaceCLI,
-			SessionID:      "s2",
-			WorkingDir:     "/tmp/agy",
-			LastPrompt:     "updated prompt",
-			LastPromptTime: time.Now().UTC(),
-			State:          StateActive,
+		Sessions: []Session{SessionInfo{
+			AgentName:    AgentAgy,
+			SurfaceType:  SurfaceCLI,
+			ID:           "s2",
+			Dir:          "/tmp/agy",
+			Prompt:       "updated prompt",
+			PromptTime:   time.Now().UTC(),
+			SessionState: StateActive,
 		}},
 	})
 
