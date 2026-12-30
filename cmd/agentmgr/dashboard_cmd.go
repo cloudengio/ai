@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"cloudeng.io/ai/agentmgr/internal/dashboard"
 	"cloudeng.io/ai/agents/agentsessions"
+	"cloudeng.io/ai/cmd/agentmgr/internal/dashboard"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"

@@ -1,8 +1,8 @@
-module cloudeng.io/ai/agentmgr
+module cloudeng.io/ai/cmd/agentmgr
 
 go 1.27.4
 
-replace cloudeng.io/ai/agents => ../agents
+replace cloudeng.io/ai/agents => ../../agents
 
 require (
 	cloudeng.io/ai/agents v0.0.0
