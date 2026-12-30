@@ -4,7 +4,7 @@
 
 //go:build !darwin && !linux
 
-package agentsessions
+package localfs
 
 // IsProcessAlive reports false on unsupported platforms.
 func IsProcessAlive(_ int, _ string) bool {

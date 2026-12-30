@@ -29,25 +29,21 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-// WebServer serves the dashboard UI, /api/sessions, and /api/events SSE stream.
+// WebServer serves the dashboard UI, /api/sessions, the /api/events SSE
+// stream, reporting the Snapshots given to Publish, and pages of a
+// session's contents at /api/sessions/{agent}/{id}/entries.
 type WebServer struct {
-	scanner *Scanner
-
 	mu     sync.RWMutex
 	latest Snapshot
 	subs   map[chan Snapshot]struct{}
 }
 
-// NewWebServer creates a WebServer initialized with an initial Scan().
-func NewWebServer(scanner *Scanner) *WebServer {
-	var latest Snapshot
-	if scanner.Scan(context.Background()) {
-		latest = scanner.Data()
-	}
+// NewWebServer creates a WebServer that reports an empty Snapshot until
+// Publish is called.
+func NewWebServer() *WebServer {
 	return &WebServer{
-		scanner: scanner,
-		latest:  latest,
-		subs:    make(map[chan Snapshot]struct{}),
+		latest: Snapshot{GeneratedAt: time.Now()},
+		subs:   make(map[chan Snapshot]struct{}),
 	}
 }
 
@@ -105,6 +101,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.Handle("GET /", fileSrv)
 	mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/sessions/{agent}/{id}/entries", s.handleEntries)
 	return mux
 }
 
@@ -188,8 +185,9 @@ func newSecuredHandler(ctx context.Context, ws *WebServer, cfg Config, allowedHo
 	return websec.NewLocalHost(ws.Handler(), secOpts...), nil
 }
 
-// ServeWeb runs the authenticated local web dashboard server until ctx is cancelled.
-func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr string, openBrowser bool) error {
+// ServeWeb runs the authenticated local web dashboard server, reporting the
+// sessions of sessions, until ctx is cancelled.
+func ServeWeb(ctx context.Context, sessions Sessions, cfg Config, listenAddr string, openBrowser bool) error {
 	if listenAddr == "" {
 		listenAddr = cfg.WebUI.ListenAddress
 	}
@@ -208,7 +206,7 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 	if err != nil {
 		return err
 	}
-	ws := NewWebServer(scanner)
+	ws := NewWebServer()
 	var extraSecOpts []websec.Option
 	if port, err := strconv.Atoi(portStr); err == nil && port > 0 {
 		extraSecOpts = append(extraSecOpts, websec.WithAllowedPorts(port))
@@ -229,7 +227,10 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 	defer func() { _ = ln.Close() }()
 
 	actualAddr := ln.Addr().String()
-	stopWatch := startWatcher(ctx, scanner, ws)
+	stopWatch, err := startWatcher(ctx, sessions, ws)
+	if err != nil {
+		return err
+	}
 	defer stopWatch()
 
 	srv := &http.Server{
@@ -254,23 +255,40 @@ func ServeWeb(ctx context.Context, scanner *Scanner, cfg Config, listenAddr stri
 	return serveListenerAndWait(ctx, srv, ln, tlsCfg)
 }
 
-func startWatcher(ctx context.Context, scanner *Scanner, ws *WebServer) func() {
+// startWatcher publishes the sessions of sessions to ws, returning once the
+// first Snapshot has been published, or ctx is cancelled, and a function
+// that stops it.
+func startWatcher(ctx context.Context, sessions Sessions, ws *WebServer) (func(), error) {
 	watchCtx, watchCancel := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
-	watcher := NewWatcher(scanner)
+	first := make(chan struct{})
+	var once sync.Once
+	var watchErr error
 	go func() {
 		defer close(watchDone)
-		for snap := range watcher.Watch(watchCtx) {
+		defer once.Do(func() { close(first) })
+		watchErr = sessions.Watch(watchCtx, func(snap Snapshot) error {
 			ws.Publish(snap)
-		}
-		if err := watcher.Err(); err != nil && !errors.Is(err, context.Canceled) {
-			ctxlog.Error(ctx, "dashboard watcher stopped", "error", err)
+			once.Do(func() { close(first) })
+			return nil
+		})
+		if watchErr != nil {
+			ctxlog.Error(ctx, "dashboard watcher stopped", "error", watchErr)
 		}
 	}()
-	return func() {
+	stop := func() {
 		watchCancel()
 		<-watchDone
 	}
+	<-first
+	select {
+	case <-watchDone:
+		if watchErr != nil {
+			return nil, watchErr
+		}
+	default:
+	}
+	return stop, nil
 }
 
 func serverTLSConfig(ctx context.Context, cfg Config, host string) (*tls.Config, error) {

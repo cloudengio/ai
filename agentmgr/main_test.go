@@ -15,6 +15,12 @@ import (
 	"cloudeng.io/cmdutil/subcmd"
 )
 
+func init() {
+	// main registers the supported agents before building the CLI; do the
+	// same for tests that call buildCLI directly.
+	registerAgents()
+}
+
 func TestCLIWorkflow(t *testing.T) {
 	dir := t.TempDir()
 	yamlPath := filepath.Join(dir, "perms.yaml")
@@ -400,9 +406,18 @@ func TestCLISandbox(t *testing.T) {
 	}
 }
 
-func TestCLISessions(t *testing.T) {
+// useTestHome sets HOME to a new temporary directory for the duration of
+// the test. Session collectors are created when a command runs, so they use
+// the test's HOME.
+func useTestHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	return home
+}
+
+func TestCLISessions(t *testing.T) {
+	home := useTestHome(t)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(filepath.Join(claudeDir, "sessions"), 0o700); err != nil {
@@ -468,8 +483,7 @@ func TestCLISessions(t *testing.T) {
 }
 
 func TestCLIWebUIAndJWT(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := useTestHome(t)
 	var stdout, stderr bytes.Buffer
 	newCLI := func() *subcmd.CommandSetYAML {
 		stdout.Reset()
@@ -478,6 +492,12 @@ func TestCLIWebUIAndJWT(t *testing.T) {
 	}
 	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--agents", "claude,bogus"); err == nil {
 		t.Errorf("expected error for invalid --agents value")
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--agents", "claude", "--surface", "app"); err == nil || !strings.Contains(err.Error(), "cli, vscode") {
+		t.Errorf("expected error for --surface not supported by --agents, got %v", err)
+	}
+	if err := newCLI().DispatchWithArgs(t.Context(), "agentmgr", "sessions", "--surface", " VSCode ", "--format", "json"); err != nil {
+		t.Errorf("sessions --surface VSCode: %v", err)
 	}
 
 	// webui validation errors.

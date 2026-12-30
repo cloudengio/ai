@@ -6,6 +6,7 @@
 package agy
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -20,14 +21,23 @@ import (
 	"cloudeng.io/cmdutil/permissions"
 )
 
+// AgentName is the identifier returned by Agent.Name.
+const AgentName = "agy"
+
 // Agent implements agentperms.Agent for Antigravity CLI (agy).
 type Agent struct{}
 
 // New returns a new Antigravity CLI agentperms.Agent.
 func New() Agent { return Agent{} }
 
-// Name returns "agy".
-func (Agent) Name() string { return "agy" }
+// NewAgent is a cmdutil/registry factory for agentperms.Register; it
+// ignores its arguments.
+func NewAgent(context.Context, ...any) (agentperms.Agent, error) {
+	return New(), nil
+}
+
+// Name returns AgentName ("agy").
+func (Agent) Name() string { return AgentName }
 
 // ResolvePaths returns ~/.gemini/antigravity-cli/settings.json and
 // .gemini/settings.json.

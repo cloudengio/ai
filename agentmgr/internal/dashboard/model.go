@@ -5,24 +5,7 @@
 package dashboard
 
 import (
-	"time"
-
 	"cloudeng.io/ai/agents/agentsessions"
-	"cloudeng.io/ai/agents/agentsessions/agy"
-	"cloudeng.io/ai/agents/agentsessions/claude"
-)
-
-// Agent names.
-const (
-	AgentClaude = claude.AgentName
-	AgentAgy    = agy.AgentName
-)
-
-// Surface names.
-const (
-	SurfaceCLI    = agentsessions.SurfaceCLI
-	SurfaceVSCode = agentsessions.SurfaceVSCode
-	SurfaceApp    = agentsessions.SurfaceApp
 )
 
 // Session states.
@@ -37,21 +20,7 @@ const (
 type (
 	Surface     = agentsessions.Surface
 	Session     = agentsessions.Session
-	SessionInfo = agentsessions.SessionInfo
 	SourceError = agentsessions.SourceError
 	Filter      = agentsessions.Filter
 	Snapshot    = agentsessions.Snapshot
-	Scanner     = agentsessions.Scanner
-	Watcher     = agentsessions.Watcher
-	WatchOption = agentsessions.WatchOption
 )
-
-// NewWatcher creates an agentsessions.Watcher for scanner with opts.
-func NewWatcher(scanner *Scanner, opts ...WatchOption) *Watcher {
-	return agentsessions.NewWatcher(scanner, opts...)
-}
-
-// FilterAndSort filters sessions according to f and sorts them newest first.
-func FilterAndSort(sessions []Session, f Filter, now time.Time) []Session {
-	return agentsessions.FilterAndSort(sessions, f, now)
-}

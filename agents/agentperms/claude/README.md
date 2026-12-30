@@ -6,6 +6,25 @@ import cloudeng.io/ai/agents/agentperms/claude
 
 Package claude implements agentperms.Agent for Claude Code.
 
+## Constants
+### AgentName
+```go
+const AgentName = "claude"
+```
+AgentName is the identifier returned by Agent.Name.
+
+
+
+## Functions
+### Func NewAgent
+```go
+func NewAgent(context.Context, ...any) (agentperms.Agent, error)
+```
+NewAgent is a cmdutil/registry factory for agentperms.Register; it ignores
+its arguments.
+
+
+
 ## Types
 ### Type Agent
 ```go
@@ -51,7 +70,7 @@ trusted workspaces to ~/.claude.json.
 ```go
 func (Agent) Name() string
 ```
-Name returns "claude".
+Name returns AgentName ("claude").
 
 
 ```go

@@ -6,31 +6,98 @@
 package claude
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"cloudeng.io/ai/agents/agentsessions"
+	"cloudeng.io/ai/agents/agentsessions/localfs"
+	"cloudeng.io/ai/agents/internal/sessionimpl"
+	"cloudeng.io/cmdutil/registry"
 )
 
 // AgentName is the identifier returned by Collector.Name.
 const AgentName = "claude"
 
-// Session represents a Claude Code session.
-type Session struct {
-	agentsessions.SessionInfo
+// Surfaces supported by Claude Code.
+const (
+	SurfaceCLI    agentsessions.Surface = "cli"
+	SurfaceVSCode agentsessions.Surface = "vscode"
+)
+
+// DefaultDataDirs returns the commonly used Claude Code data directories.
+func DefaultDataDirs() ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("cannot determine home directory: %w", err)
+	}
+	return []string{filepath.Join(home, ".claude")}, nil
 }
 
-// Collector reads Claude Code session, history, and transcript files.
+// Session represents a Claude Code session.
+type Session struct {
+	ID         string
+	PID        int
+	StateVal   string
+	Surface    agentsessions.Surface
+	WorkingDir string
+	LastPrompt string
+	PromptTime time.Time
+	StartedAt  time.Time
+	EndedAt    time.Time
+	Version    string
+	// Transcript is the path of the session's transcript, if known.
+	Transcript string
+}
+
+func (s Session) Agent() (name, id, version string, surface agentsessions.Surface, pid int) {
+	return AgentName, s.ID, s.Version, s.Surface, s.PID
+}
+
+func (s Session) State() (state string, running bool, started, ended time.Time) {
+	running = s.StateVal == agentsessions.StateBusy || s.StateVal == agentsessions.StateIdle
+	return s.StateVal, running, s.StartedAt, s.EndedAt
+}
+
+func (s Session) Prompt() (text, dir string, at time.Time) {
+	return s.LastPrompt, s.WorkingDir, s.PromptTime
+}
+
+// Contents returns the contents of the session's transcript, if it is
+// known, and agentsessions.NoContents otherwise.
+// ContentsID implements agentsessions.ContentsIdentifier: it returns the
+// path of the session's transcript, or "" if there is none.
+func (s Session) ContentsID() string { return s.Transcript }
+
+func (s Session) Contents() agentsessions.Contents {
+	if s.Transcript == "" {
+		return agentsessions.NoContents{}
+	}
+	return localfs.NewFileContents([]string{s.Transcript}, DecodeTranscriptLine)
+}
+
+// MarshalJSON encodes the Claude Code session as JSON.
+func (s Session) MarshalJSON() ([]byte, error) {
+	return sessionimpl.MarshalSessionJSON(s)
+}
+
+// Collector reads Claude Code session, history, and transcript files. It
+// discovers sessions, and watches the files for changes, only while it has
+// subscribers.
 type Collector struct {
+	monitor *localfs.Monitor
+
+	// The following are accessed only by discover, which the monitor
+	// never runs concurrently.
 	baseDir         string
-	history         *agentsessions.IncrementalJSONL
+	history         *localfs.IncrementalJSONL[historyLine]
 	historyByID     map[string]historyEntry
 	transcriptIndex map[string]string
 	transcriptCache map[string]cachedTranscript
@@ -54,23 +121,41 @@ type cachedTranscript struct {
 	version    string
 }
 
-// New creates a Collector rooted at baseDir (defaults to ~/.claude).
-func New(baseDir string) (*Collector, error) {
+// New creates a Collector rooted at baseDir (defaulting to DefaultDataDirs()),
+// configured with opts.
+func New(baseDir string, opts ...localfs.Option) (*Collector, error) {
 	if baseDir == "" {
-		home, err := os.UserHomeDir()
+		dirs, err := DefaultDataDirs()
 		if err != nil {
-			return nil, fmt.Errorf("cannot determine home directory: %w", err)
+			return nil, err
 		}
-		baseDir = filepath.Join(home, ".claude")
+		baseDir = dirs[0]
 	}
-	return &Collector{
+	c := &Collector{
 		baseDir:         baseDir,
-		history:         agentsessions.NewIncrementalJSONL(filepath.Join(baseDir, "history.jsonl")),
+		history:         localfs.NewIncrementalJSONL[historyLine](filepath.Join(baseDir, "history.jsonl")),
 		historyByID:     make(map[string]historyEntry),
 		transcriptIndex: make(map[string]string),
 		transcriptCache: make(map[string]cachedTranscript),
-		isAliveFn:       agentsessions.IsProcessAlive,
-	}, nil
+		isAliveFn:       localfs.IsProcessAlive,
+	}
+	c.monitor = localfs.NewMonitor(c.discover, c.watchPaths, opts...)
+	return c, nil
+}
+
+// NewCollector is a cmdutil/registry factory for agentsessions.Register.
+// It creates a Collector rooted at the first string argument, if any, or
+// at the default data directory.
+func NewCollector(_ context.Context, args ...any) (agentsessions.Collector, error) {
+	var baseDir string
+	if dirs := registry.ConvertAnyArgs[string](args...); len(dirs) > 0 {
+		baseDir = dirs[0]
+	}
+	c, err := New(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // Name returns AgentName ("claude").
@@ -78,11 +163,24 @@ func (c *Collector) Name() string { return AgentName }
 
 // Surfaces returns the surfaces supported by Claude Code.
 func (c *Collector) Surfaces() []agentsessions.Surface {
-	return []agentsessions.Surface{agentsessions.SurfaceCLI, agentsessions.SurfaceVSCode}
+	return []agentsessions.Surface{SurfaceCLI, SurfaceVSCode}
 }
 
-// WatchPaths returns the Claude state directories and files to watch.
-func (c *Collector) WatchPaths() []string {
+// Subscribe implements agentsessions.Collector.
+func (c *Collector) Subscribe(ctx context.Context, f agentsessions.Filter) (agentsessions.Subscription, error) {
+	if agentsessions.Excludes(c, f) {
+		return agentsessions.NoSessions(ctx), nil
+	}
+	return c.monitor.Subscribe(ctx, f)
+}
+
+// Close implements agentsessions.Collector.
+func (c *Collector) Close() error {
+	return c.monitor.Close()
+}
+
+// watchPaths returns the Claude state directories and files to watch.
+func (c *Collector) watchPaths() []string {
 	paths := []string{
 		c.baseDir,
 		filepath.Join(c.baseDir, "sessions"),
@@ -129,20 +227,11 @@ type transcriptLine struct {
 	Message    json.RawMessage `json:"message"`
 }
 
-// Collect scans Claude state files, applying f at the lowest level, and returns
-// matching sessions and any per-source errors.
-func (c *Collector) Collect(f agentsessions.Filter) ([]agentsessions.Session, []agentsessions.SourceError) {
-	if len(f.Agents) > 0 && !slices.Contains(f.Agents, AgentName) {
-		return nil, nil
-	}
-	if len(f.Surfaces) > 0 && !slices.ContainsFunc(c.Surfaces(), func(s agentsessions.Surface) bool {
-		return slices.Contains(f.Surfaces, s)
-	}) {
-		return nil, nil
-	}
-
+// discover scans Claude state files and returns all sessions and any
+// per-source errors.
+func (c *Collector) discover(ctx context.Context) ([]agentsessions.Session, []agentsessions.SourceError) {
 	var errs []agentsessions.SourceError
-	if err := c.readHistory(); err != nil {
+	if err := c.readHistory(ctx); err != nil {
 		errs = append(errs, agentsessions.SourceError{Source: c.history.Path(), Err: err.Error()})
 	}
 	c.refreshTranscriptIndex()
@@ -153,17 +242,14 @@ func (c *Collector) Collect(f agentsessions.Filter) ([]agentsessions.Session, []
 	byID := make(map[string]Session, len(c.historyByID))
 	for sid, h := range c.historyByID {
 		byID[sid] = Session{
-			SessionInfo: agentsessions.SessionInfo{
-				AgentName:    AgentName,
-				SurfaceType:  agentsessions.SurfaceCLI,
-				ID:           sid,
-				SessionState: agentsessions.StateEnded,
-				Dir:          h.workingDir,
-				Prompt:       h.prompt,
-				PromptTime:   h.timestamp,
-				Start:        h.startedAt,
-				End:          h.timestamp,
-			},
+			ID:         sid,
+			Surface:    SurfaceCLI,
+			StateVal:   agentsessions.StateEnded,
+			WorkingDir: h.workingDir,
+			LastPrompt: h.prompt,
+			PromptTime: h.timestamp,
+			StartedAt:  h.startedAt,
+			EndedAt:    h.timestamp,
 		}
 	}
 
@@ -177,49 +263,46 @@ func (c *Collector) Collect(f agentsessions.Filter) ([]agentsessions.Session, []
 		byID[sid] = applySessionFile(byID[sid], sid, r, true)
 	}
 
-	errs = append(errs, c.mergeTranscripts(byID)...)
+	errs = append(errs, c.mergeTranscripts(ctx, byID)...)
 
-	now := time.Now()
 	out := make([]agentsessions.Session, 0, len(byID))
-	for _, s := range byID {
-		if agentsessions.MatchesFilter(s, f, now) {
-			out = append(out, s)
-		}
+	for sid, s := range byID {
+		s.Transcript = c.transcriptIndex[sid]
+		out = append(out, s)
 	}
 	return out, errs
 }
 
 func applySessionFile(s Session, sid string, r sessionFile, isLive bool) Session {
-	s.AgentName = AgentName
 	s.ID = sid
-	s.SurfaceType = claudeSurface(r.Entrypoint)
+	s.Surface = claudeSurface(r.Entrypoint)
 	if r.CWD != "" {
-		s.Dir = r.CWD
+		s.WorkingDir = r.CWD
 	}
 	if r.Version != "" {
-		s.AgentVersion = r.Version
+		s.Version = r.Version
 	}
 	if r.StartedAt > 0 {
-		s.Start = agentsessions.EarliestTime(s.Start, time.UnixMilli(r.StartedAt))
+		s.StartedAt = agentsessions.EarliestTime(s.StartedAt, time.UnixMilli(r.StartedAt))
 	}
 	if s.PromptTime.IsZero() && r.StartedAt > 0 {
 		s.PromptTime = time.UnixMilli(r.StartedAt)
 	}
 	if isLive {
-		s.ProcessID = r.PID
-		s.SessionState = claudeState(r.Status)
-		s.End = time.Time{}
+		s.PID = r.PID
+		s.StateVal = claudeState(r.Status)
+		s.EndedAt = time.Time{}
 		return s
 	}
-	s.SessionState = agentsessions.StateEnded
+	s.StateVal = agentsessions.StateEnded
 	if r.UpdatedAt > 0 {
-		s.End = agentsessions.LatestTime(s.End, time.UnixMilli(r.UpdatedAt))
+		s.EndedAt = agentsessions.LatestTime(s.EndedAt, time.UnixMilli(r.UpdatedAt))
 	}
-	s.End = agentsessions.LatestTime(s.End, s.PromptTime)
+	s.EndedAt = agentsessions.LatestTime(s.EndedAt, s.PromptTime)
 	return s
 }
 
-func (c *Collector) mergeTranscripts(byID map[string]Session) []agentsessions.SourceError {
+func (c *Collector) mergeTranscripts(ctx context.Context, byID map[string]Session) []agentsessions.SourceError {
 	var errs []agentsessions.SourceError
 	// Enrich from transcripts when missing prompt/surface or when transcript is newer.
 	for sid, path := range c.transcriptIndex {
@@ -228,23 +311,20 @@ func (c *Collector) mergeTranscripts(byID map[string]Session) []agentsessions.So
 		if err != nil {
 			continue
 		}
-		needTranscript := !exists || s.Prompt == "" || s.SurfaceType == agentsessions.SurfaceCLI || info.ModTime().After(s.PromptTime)
+		needTranscript := !exists || s.LastPrompt == "" || s.Surface == SurfaceCLI || info.ModTime().After(s.PromptTime)
 		if !needTranscript {
 			continue
 		}
-		tr, err := c.readTranscriptSummary(path, info)
+		tr, err := c.readTranscriptSummary(ctx, path, info)
 		if err != nil {
 			errs = append(errs, agentsessions.SourceError{Source: path, Err: err.Error()})
 			continue
 		}
 		if !exists {
 			s = Session{
-				SessionInfo: agentsessions.SessionInfo{
-					AgentName:    AgentName,
-					SurfaceType:  agentsessions.SurfaceCLI,
-					ID:           sid,
-					SessionState: agentsessions.StateEnded,
-				},
+				ID:       sid,
+				Surface:  SurfaceCLI,
+				StateVal: agentsessions.StateEnded,
 			}
 		}
 		applyTranscriptSummary(&s, tr)
@@ -255,34 +335,36 @@ func (c *Collector) mergeTranscripts(byID map[string]Session) []agentsessions.So
 
 func applyTranscriptSummary(s *Session, tr cachedTranscript) {
 	if tr.surface != "" {
-		s.SurfaceType = tr.surface
+		s.Surface = tr.surface
 	}
-	if s.Dir == "" && tr.workingDir != "" {
-		s.Dir = tr.workingDir
+	if s.WorkingDir == "" && tr.workingDir != "" {
+		s.WorkingDir = tr.workingDir
 	}
-	if s.AgentVersion == "" && tr.version != "" {
-		s.AgentVersion = tr.version
+	if s.Version == "" && tr.version != "" {
+		s.Version = tr.version
 	}
-	if tr.prompt != "" && (s.Prompt == "" || tr.timestamp.After(s.PromptTime)) {
-		s.Prompt = tr.prompt
+	if tr.prompt != "" && (s.LastPrompt == "" || tr.timestamp.After(s.PromptTime)) {
+		s.LastPrompt = tr.prompt
 		if !tr.timestamp.IsZero() {
 			s.PromptTime = tr.timestamp
 		}
 	}
 	if !tr.timestamp.IsZero() {
-		s.Start = agentsessions.EarliestTime(s.Start, tr.timestamp)
-		if !s.IsRunning() {
-			s.End = agentsessions.LatestTime(s.End, tr.timestamp)
+		s.StartedAt = agentsessions.EarliestTime(s.StartedAt, tr.timestamp)
+		_, running, _, _ := s.State()
+		if !running {
+			s.EndedAt = agentsessions.LatestTime(s.EndedAt, tr.timestamp)
 		}
 	}
 }
 
-func (c *Collector) readHistory() error {
-	return c.history.ReadAppended(
+// readHistory reads the prompts appended to history.jsonl since it was last
+// read.
+func (c *Collector) readHistory(ctx context.Context) error {
+	return c.history.ReadAppended(ctx,
 		func() { clear(c.historyByID) },
-		func(line []byte) {
-			var h historyLine
-			if err := json.Unmarshal(line, &h); err != nil || h.SessionID == "" {
+		func(h historyLine) {
+			if h.SessionID == "" {
 				return
 			}
 			ts := time.UnixMilli(h.Timestamp)
@@ -367,6 +449,7 @@ func (c *Collector) readSessionFiles() (running, exited map[string]sessionFile, 
 
 func (c *Collector) refreshTranscriptIndex() {
 	clear(c.transcriptIndex)
+	defer c.pruneTranscriptCache()
 	projectsDir := filepath.Join(c.baseDir, "projects")
 	projEntries, err := os.ReadDir(projectsDir)
 	if err != nil {
@@ -391,7 +474,20 @@ func (c *Collector) refreshTranscriptIndex() {
 	}
 }
 
-func (c *Collector) readTranscriptSummary(path string, info os.FileInfo) (cachedTranscript, error) {
+// pruneTranscriptCache drops cached summaries for transcripts that are no
+// longer present in the index.
+func (c *Collector) pruneTranscriptCache() {
+	live := make(map[string]struct{}, len(c.transcriptIndex))
+	for _, p := range c.transcriptIndex {
+		live[p] = struct{}{}
+	}
+	maps.DeleteFunc(c.transcriptCache, func(p string, _ cachedTranscript) bool {
+		_, ok := live[p]
+		return !ok
+	})
+}
+
+func (c *Collector) readTranscriptSummary(ctx context.Context, path string, info os.FileInfo) (cachedTranscript, error) {
 	if cached, ok := c.transcriptCache[path]; ok {
 		if cached.mtime.Equal(info.ModTime()) && cached.size == info.Size() {
 			return cached, nil
@@ -401,11 +497,7 @@ func (c *Collector) readTranscriptSummary(path string, info os.FileInfo) (cached
 	out.mtime = info.ModTime()
 	out.size = info.Size()
 
-	err := agentsessions.TailJSONLReverse(path, func(line []byte) bool {
-		var tl transcriptLine
-		if err := json.Unmarshal(line, &tl); err != nil {
-			return false
-		}
+	err := localfs.LatestJSONL(ctx, path, func(tl transcriptLine) bool {
 		if tl.Entrypoint != "" && out.surface == "" {
 			out.surface = claudeSurface(tl.Entrypoint)
 		}
@@ -466,9 +558,9 @@ func extractUserText(raw json.RawMessage) string {
 
 func claudeSurface(entrypoint string) agentsessions.Surface {
 	if entrypoint == "claude-vscode" {
-		return agentsessions.SurfaceVSCode
+		return SurfaceVSCode
 	}
-	return agentsessions.SurfaceCLI
+	return SurfaceCLI
 }
 
 func claudeState(status string) string {

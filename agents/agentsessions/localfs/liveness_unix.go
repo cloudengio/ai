@@ -4,7 +4,7 @@
 
 //go:build darwin || linux
 
-package agentsessions
+package localfs
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"cloudeng.io/ai/agents/agentsessions"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,8 +37,8 @@ func IsProcessAlive(pid int, procStart string) bool {
 	if err != nil {
 		return false
 	}
-	actual := NormalizeSpaces(string(out))
-	expected := NormalizeSpaces(procStart)
+	actual := agentsessions.NormalizeSpaces(string(out))
+	expected := agentsessions.NormalizeSpaces(procStart)
 	if actual == "" {
 		return false
 	}

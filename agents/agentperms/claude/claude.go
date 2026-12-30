@@ -6,6 +6,7 @@
 package claude
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -18,14 +19,23 @@ import (
 	"cloudeng.io/cmdutil/permissions"
 )
 
+// AgentName is the identifier returned by Agent.Name.
+const AgentName = "claude"
+
 // Agent implements agentperms.Agent for Claude Code.
 type Agent struct{}
 
 // New returns a new Claude Code agentperms.Agent.
 func New() Agent { return Agent{} }
 
-// Name returns "claude".
-func (Agent) Name() string { return "claude" }
+// NewAgent is a cmdutil/registry factory for agentperms.Register; it
+// ignores its arguments.
+func NewAgent(context.Context, ...any) (agentperms.Agent, error) {
+	return New(), nil
+}
+
+// Name returns AgentName ("claude").
+func (Agent) Name() string { return AgentName }
 
 // ResolvePaths returns ~/.claude/settings.json, .claude/settings.local.json,
 // and ~/.claude.json.
