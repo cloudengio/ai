@@ -530,7 +530,7 @@ func runAgy(t *testing.T, r *agentRun, spec string, builtin, mcp bool, call tool
 		switch {
 		case strings.Contains(result, "user-configured deny rule"):
 			return denied
-		case strings.Contains(result, "user denied permission for"):
+		case strings.Contains(result, "user denied permission"):
 			// Depending on timing, agy may report that a prompt was refused
 			// rather than ending the session.
 			return asked
