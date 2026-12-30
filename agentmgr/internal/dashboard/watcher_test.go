@@ -7,12 +7,17 @@ package dashboard
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"cloudeng.io/ai/agents/agentsessions"
+	"cloudeng.io/ai/agents/agentsessions/agy"
+	"cloudeng.io/ai/agents/agentsessions/claude"
 )
 
 func TestRenderTextAndJSON(t *testing.T) {
@@ -20,14 +25,13 @@ func TestRenderTextAndJSON(t *testing.T) {
 	snap := Snapshot{
 		GeneratedAt: ts,
 		Sessions: []Session{
-			{
-				Agent:          AgentClaude,
-				Surface:        SurfaceVSCode,
-				SessionID:      "s1",
-				State:          StateBusy,
-				WorkingDir:     "/Users/alice/dev/repo",
-				LastPrompt:     "line1\nline2   extra",
-				LastPromptTime: ts,
+			claude.Session{
+				ID:         "s1",
+				Surface:    claude.SurfaceVSCode,
+				StateVal:   StateBusy,
+				WorkingDir: "/Users/alice/dev/repo",
+				LastPrompt: "line1\nline2   extra",
+				PromptTime: ts,
 			},
 		},
 		Errors: []SourceError{{Source: "/tmp/bad", Err: "permission denied"}},
@@ -53,7 +57,7 @@ func TestRenderTextAndJSON(t *testing.T) {
 	}
 }
 
-func TestScannerWatch(t *testing.T) {
+func TestSessionsWatch(t *testing.T) {
 	claudeDir := filepath.Join(t.TempDir(), ".claude")
 	agyDir := filepath.Join(t.TempDir(), ".gemini", "antigravity-cli")
 	for _, d := range []string{claudeDir, agyDir} {
@@ -62,50 +66,63 @@ func TestScannerWatch(t *testing.T) {
 		}
 	}
 
-	scanner, err := NewScanner(claudeDir, []string{agyDir}, Filter{IncludeEnded: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	sessions := newTestSessions(t, claudeDir, []string{agyDir}, Filter{IncludeEnded: true})
+	defer sessions.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	updates := make(chan Snapshot, 8)
-	done := make(chan error, 1)
-	go func() {
-		done <- scanner.Watch(ctx, func(s Snapshot) {
-			updates <- s
-		})
-	}()
-
-	// Initial empty snapshot.
-	select {
-	case s := <-updates:
-		if len(s.Sessions) != 0 {
-			t.Fatalf("expected 0 initial sessions, got %d", len(s.Sessions))
-		}
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for initial snapshot")
+	snap, err := sessions.Collect(ctx)
+	if err != nil || len(snap.Sessions) != 0 {
+		t.Fatalf("Collect: %v, %v", snap, err)
 	}
 
-	// Append a prompt to claude history.jsonl and verify watch emits an update.
-	line := fmt.Sprintf(`{"display":"watched prompt","project":"/repo/w","sessionId":"s-watch","timestamp":%d}`+"\n", time.Now().UnixMilli())
-	if err := os.WriteFile(filepath.Join(claudeDir, "history.jsonl"), []byte(line), 0o600); err != nil {
+	errFound := errors.New("found")
+	n := 0
+	err = sessions.Watch(ctx, func(s Snapshot) error {
+		n++
+		if n == 1 {
+			// Initial empty snapshot: append a prompt to claude's
+			// history.jsonl and expect an update.
+			if len(s.Sessions) != 0 {
+				t.Errorf("expected 0 initial sessions, got %d", len(s.Sessions))
+			}
+			line := fmt.Sprintf(`{"display":"watched prompt","project":"/repo/w","sessionId":"s-watch","timestamp":%d}`+"\n", time.Now().UnixMilli())
+			return os.WriteFile(filepath.Join(claudeDir, "history.jsonl"), []byte(line), 0o600)
+		}
+		if len(s.Sessions) == 1 {
+			if _, id, _, _, _ := s.Sessions[0].Agent(); id == "s-watch" {
+				return errFound
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, errFound) {
+		t.Fatalf("Watch: %v (after %d snapshots)", err, n)
+	}
+
+	// Watch returns nil when ctx is cancelled.
+	cctx, ccancel := context.WithCancel(ctx)
+	ccancel()
+	if err := sessions.Watch(cctx, func(Snapshot) error { return nil }); err != nil {
+		t.Errorf("Watch with a cancelled context: %v", err)
+	}
+}
+
+// newTestSessions creates Sessions over a claude collector rooted at
+// claudeDir and, if agyDirs is non-empty, an agy collector for agyDirs.
+func newTestSessions(t *testing.T, claudeDir string, agyDirs []string, filter Filter) Sessions {
+	t.Helper()
+	c, err := claude.New(claudeDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	for {
-		select {
-		case s := <-updates:
-			if len(s.Sessions) == 1 && s.Sessions[0].SessionID == "s-watch" {
-				cancel()
-				if err := <-done; err != nil {
-					t.Fatalf("Watch returned error: %v", err)
-				}
-				return
-			}
-		case <-ctx.Done():
-			t.Fatal("timed out waiting for watched snapshot")
+	collectors := []agentsessions.Collector{c}
+	if len(agyDirs) > 0 {
+		a, err := agy.New(agyDirs...)
+		if err != nil {
+			t.Fatal(err)
 		}
+		collectors = append(collectors, a)
 	}
+	return Sessions{Filter: filter, Collectors: collectors}
 }

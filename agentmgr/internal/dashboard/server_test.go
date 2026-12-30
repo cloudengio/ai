@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"cloudeng.io/ai/agents/agentsessions/agy"
+	"cloudeng.io/ai/agents/agentsessions/claude"
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/file/localfs"
@@ -118,21 +120,16 @@ func TestJWTCreateAndSecuredWebServer(t *testing.T) {
 			validCookie := issueTestCookie(issuerCtx, t, issuerCfg.JWTIssuer.SigningKey, issuerCfg.JWTIssuer)
 			wrongCookie := issueTestCookie(issuerCtx, t, keys.KeySpec{User: "mallory", ID: "other-" + string(alg)}, issuerCfg.JWTIssuer)
 
-			scanner, err := NewScanner(filepath.Join(tmp, "claude"), nil, Filter{})
-			if err != nil {
-				t.Fatalf("NewScanner: %v", err)
-			}
-			ws := NewWebServer(scanner)
+			ws := NewWebServer()
 			ws.Publish(Snapshot{
 				GeneratedAt: time.Now().UTC(),
-				Sessions: []Session{{
-					Agent:          AgentClaude,
-					Surface:        SurfaceCLI,
-					SessionID:      "s1",
-					WorkingDir:     "/tmp/proj",
-					LastPrompt:     "hello world",
-					LastPromptTime: time.Now().UTC(),
-					State:          StateActive,
+				Sessions: []Session{claude.Session{
+					Surface:    claude.SurfaceCLI,
+					ID:         "s1",
+					WorkingDir: "/tmp/proj",
+					LastPrompt: "hello world",
+					PromptTime: time.Now().UTC(),
+					StateVal:   StateActive,
 				}},
 			})
 
@@ -214,7 +211,11 @@ func verifySecuredEndpoints(t *testing.T, baseURL string, validCookie, wrongCook
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
-	var got Snapshot
+	var got struct {
+		Sessions []struct {
+			LastPrompt string `json:"lastPrompt"`
+		} `json:"sessions"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatalf("decode /api/sessions: %v", err)
 	}
@@ -278,14 +279,13 @@ func testSSEStream(t *testing.T, baseURL string, cookie *http.Cookie, ws *WebSer
 
 	ws.Publish(Snapshot{
 		GeneratedAt: time.Now().UTC(),
-		Sessions: []Session{{
-			Agent:          AgentAgy,
-			Surface:        SurfaceCLI,
-			SessionID:      "s2",
-			WorkingDir:     "/tmp/agy",
-			LastPrompt:     "updated prompt",
-			LastPromptTime: time.Now().UTC(),
-			State:          StateActive,
+		Sessions: []Session{agy.Session{
+			Surface:    agy.SurfaceCLI,
+			ID:         "s2",
+			WorkingDir: "/tmp/agy",
+			LastPrompt: "updated prompt",
+			PromptTime: time.Now().UTC(),
+			StateVal:   StateActive,
 		}},
 	})
 

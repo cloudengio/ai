@@ -6,14 +6,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"cloudeng.io/ai/agentmgr/internal/dashboard"
+	"cloudeng.io/ai/agents/agentsessions"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"
@@ -50,13 +50,11 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 	if fv.Format != "text" && fv.Format != "json" {
 		return fmt.Errorf("unsupported --format %q: must be text or json", fv.Format)
 	}
-	agents, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	home, scanner, err := newDashboardScanner(dashboard.Filter{
-		Agents:       agents,
-		Surface:      fv.Surface,
+	sessions, err := newDashboardSessions(ctx, fv.Agents.Values, fv.Surface, dashboard.Filter{
 		IncludeEnded: fv.ShowEnded,
 		Since:        fv.Since,
 		Started:      fv.Started,
@@ -65,6 +63,7 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 	if err != nil {
 		return err
 	}
+	defer func() { _ = sessions.Close() }()
 
 	render := func(snap dashboard.Snapshot) error {
 		if fv.Format == "json" {
@@ -74,88 +73,101 @@ func runSessions(ctx context.Context, fv *sessionsFlags, _ []string, rio runnerI
 	}
 
 	if !fv.Watch {
-		return render(scanner.Scan())
+		snap, err := sessions.Collect(ctx)
+		if err != nil {
+			return err
+		}
+		return render(snap)
 	}
 
-	watchCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var renderErr error
-	err = scanner.Watch(watchCtx, func(snap dashboard.Snapshot) {
+	return sessions.Watch(ctx, func(snap dashboard.Snapshot) error {
 		if fv.Format == "text" {
-			if _, werr := fmt.Fprint(rio.stdout, "\033[H\033[2J"); werr != nil {
-				renderErr = werr
-				cancel()
-				return
+			if _, err := fmt.Fprint(rio.stdout, "\033[H\033[2J"); err != nil {
+				return err
 			}
 		}
-		if rerr := render(snap); rerr != nil {
-			renderErr = rerr
-			cancel()
-		}
+		return render(snap)
 	})
-	if renderErr != nil {
-		return renderErr
-	}
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
-	return err
 }
 
 func runWebUI(ctx context.Context, fv *webuiFlags, _ []string, _ runnerIO) error {
-	agents, err := validateDashboardFilter(fv.Agents.Values, fv.Surface)
-	if err != nil {
-		return err
-	}
-	_, scanner, err := newDashboardScanner(dashboard.Filter{
-		Agents:       agents,
-		Surface:      fv.Surface,
+	sessions, err := newDashboardSessions(ctx, fv.Agents.Values, fv.Surface, dashboard.Filter{
 		IncludeEnded: true,
 	})
 	if err != nil {
 		return err
 	}
+	defer func() { _ = sessions.Close() }()
 	cfg, _ := cmdutil.ContextValue[dashboard.Config](ctx)
-	return dashboard.ServeWeb(ctx, scanner, cfg, fv.Listen, fv.OpenBrowser)
+	return dashboard.ServeWeb(ctx, sessions, cfg, fv.Listen, fv.OpenBrowser)
 }
 
-func newDashboardScanner(filter dashboard.Filter) (string, *dashboard.Scanner, error) {
-	home, err := os.UserHomeDir()
+// newDashboardSessions returns the Sessions for filter, extended with the
+// agents named in rawAgents (all registered agents if none are named) and
+// the surface, which must be one that those agents support.
+func newDashboardSessions(ctx context.Context, rawAgents []string, surface string, filter dashboard.Filter) (dashboard.Sessions, error) {
+	agents, err := validateAgents(rawAgents)
 	if err != nil {
-		return "", nil, err
+		return dashboard.Sessions{}, err
 	}
-	claudeDir := filepath.Join(home, ".claude")
-	agyDirs := []string{
-		filepath.Join(home, ".gemini", "antigravity-cli"),
-		filepath.Join(home, ".gemini", "antigravity"),
+	sessions := dashboard.Sessions{
+		Collectors: make([]agentsessions.Collector, 0, len(agents)),
 	}
-	scanner, err := dashboard.NewScanner(claudeDir, agyDirs, filter)
+	for _, name := range agents {
+		c, err := agentsessions.New(ctx, name)
+		if err != nil {
+			_ = sessions.Close()
+			return dashboard.Sessions{}, err
+		}
+		sessions.Collectors = append(sessions.Collectors, c)
+	}
+	surfaces, err := validateSurface(sessions.Collectors, surface)
 	if err != nil {
-		return "", nil, err
+		_ = sessions.Close()
+		return dashboard.Sessions{}, err
 	}
-	return home, scanner, nil
+	filter.Agents, filter.Surfaces = agents, surfaces
+	sessions.Filter = filter
+	return sessions, nil
 }
 
-func validateDashboardFilter(rawAgents []string, surface string) ([]string, error) {
-	var agents []string
+// validateAgents returns the normalized agent names in rawAgents, or all
+// registered agents if there are none.
+func validateAgents(rawAgents []string) ([]string, error) {
+	registered := agentsessions.Names()
+	if len(rawAgents) == 0 {
+		return registered, nil
+	}
+	agents := make([]string, 0, len(rawAgents))
 	for _, a := range rawAgents {
 		name := strings.ToLower(strings.TrimSpace(a))
-		switch name {
-		case dashboard.AgentClaude, dashboard.AgentAgy:
-			agents = append(agents, name)
-		default:
-			return nil, fmt.Errorf("unsupported --agents %q: must be claude or agy", a)
+		if !slices.Contains(registered, name) {
+			return nil, fmt.Errorf("unsupported --agents %q: must be one of %s", a, strings.Join(registered, ", "))
 		}
-	}
-	if len(agents) == 0 {
-		agents = []string{dashboard.AgentClaude, dashboard.AgentAgy}
-	}
-	switch strings.ToLower(surface) {
-	case "", dashboard.SurfaceCLI, dashboard.SurfaceVSCode, dashboard.SurfaceApp:
-	default:
-		return nil, fmt.Errorf("unsupported --surface %q: must be cli, vscode, or app", surface)
+		agents = append(agents, name)
 	}
 	return agents, nil
+}
+
+// validateSurface returns the surface to filter on, if any, which must be
+// supported by at least one of collectors.
+func validateSurface(collectors []agentsessions.Collector, surface string) ([]dashboard.Surface, error) {
+	s := dashboard.Surface(strings.ToLower(strings.TrimSpace(surface)))
+	if s == "" {
+		return nil, nil
+	}
+	var supported []string
+	for _, c := range collectors {
+		for _, sf := range c.Surfaces() {
+			if sf == s {
+				return []dashboard.Surface{s}, nil
+			}
+			if !slices.Contains(supported, string(sf)) {
+				supported = append(supported, string(sf))
+			}
+		}
+	}
+	return nil, fmt.Errorf("unsupported --surface %q: must be one of %s", surface, strings.Join(supported, ", "))
 }
 
 func runDashboardJWTCreate(ctx context.Context, fv *dashboardJWTCreateFlags, args []string) error {

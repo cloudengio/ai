@@ -6,6 +6,25 @@ import cloudeng.io/ai/agents/agentperms/agy
 
 Package agy implements agentperms.Agent for Antigravity CLI (agy).
 
+## Constants
+### AgentName
+```go
+const AgentName = "agy"
+```
+AgentName is the identifier returned by Agent.Name.
+
+
+
+## Functions
+### Func NewAgent
+```go
+func NewAgent(context.Context, ...any) (agentperms.Agent, error)
+```
+NewAgent is a cmdutil/registry factory for agentperms.Register; it ignores
+its arguments.
+
+
+
 ## Types
 ### Type Agent
 ```go
@@ -48,7 +67,7 @@ into the target scope(s).
 ```go
 func (Agent) Name() string
 ```
-Name returns "agy".
+Name returns AgentName ("agy").
 
 
 ```go

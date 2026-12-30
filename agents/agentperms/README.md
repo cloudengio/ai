@@ -90,6 +90,21 @@ MergeWithGlobal combines generated permissions into doc while consulting
 globalDoc (when non-nil) to avoid duplicating global rules and to surface
 conflicts with global permissions. An empty policy means ConflictDenyWins.
 
+### Func Names
+```go
+func Names() []string
+```
+Names returns the sorted names of all registered Agents.
+
+### Func Register
+```go
+func Register(name string, factory registry.New[Agent])
+```
+Register registers a factory for the Agent with the given name. Agent
+packages do not register themselves: applications call Register, once per
+agent, for the agents they support so that they only link those agents'
+implementations.
+
 ### Func Replace
 ```go
 func Replace(doc *SettingsDoc, generated *AgentPermissions, clearAsk bool) error
@@ -177,6 +192,16 @@ type Agent interface {
 ```
 Agent defines the common interface implemented by every agent permissions
 backend.
+
+### Functions
+
+```go
+func New(ctx context.Context, name string, args ...any) (Agent, error)
+```
+New creates the Agent registered under name, passing args to its factory.
+The error wraps registry.ErrUnknownKey if no agent is registered under name.
+
+
 
 
 ### Type AgentPermissions

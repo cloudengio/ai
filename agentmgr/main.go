@@ -17,6 +17,9 @@ import (
 	"cloudeng.io/ai/agents/agentperms"
 	"cloudeng.io/ai/agents/agentperms/agy"
 	"cloudeng.io/ai/agents/agentperms/claude"
+	"cloudeng.io/ai/agents/agentsessions"
+	agysessions "cloudeng.io/ai/agents/agentsessions/agy"
+	claudesessions "cloudeng.io/ai/agents/agentsessions/claude"
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
 	"cloudeng.io/cmdutil/flags"
@@ -160,20 +163,11 @@ func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
 
 	configPrehook := newConfigPrehook(&gf)
 
-	for _, a := range []agentperms.Agent{claude.New(), agy.New()} {
-		name := a.Name()
-		cli.Set(name, "permissions", "merge").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runMerge(ctx, a, fv.(*mergeFlags), args, rio)
-		}, &mergeFlags{})
-		cli.Set(name, "permissions", "replace").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runReplace(ctx, a, fv.(*replaceFlags), args, rio)
-		}, &replaceFlags{})
-		cli.Set(name, "permissions", "analyze").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runAnalyze(ctx, a, fv.(*analyzeFlags), args, rio)
-		}, &analyzeFlags{})
-		cli.Set(name, "permissions", "show").MustRunner(func(ctx context.Context, fv any, args []string) error {
-			return runShow(ctx, a, fv.(*showFlags), args, rio)
-		}, &showFlags{})
+	for _, name := range agentperms.Names() {
+		cli.Set(name, "permissions", "merge").MustRunner(permsRunner(name, rio, runMerge), &mergeFlags{})
+		cli.Set(name, "permissions", "replace").MustRunner(permsRunner(name, rio, runReplace), &replaceFlags{})
+		cli.Set(name, "permissions", "analyze").MustRunner(permsRunner(name, rio, runAnalyze), &analyzeFlags{})
+		cli.Set(name, "permissions", "show").MustRunner(permsRunner(name, rio, runShow), &showFlags{})
 	}
 	cli.Set("sessions").MustRunner(func(ctx context.Context, fv any, args []string) error {
 		return runSessions(ctx, fv.(*sessionsFlags), args, rio)
@@ -191,6 +185,30 @@ func buildCLI(rio runnerIO) *subcmd.CommandSetYAML {
 	cli.Set("jwt", "issuer").MustSetPreHooks(configPrehook, withKeysPrehook)
 	cli.Set("config", "show").MustSetPreHooks(configPrehook)
 	return cli
+}
+
+// permsRunner returns a subcmd runner that creates the permissions agent
+// registered under name and calls run with it.
+func permsRunner[F any](name string, rio runnerIO, run func(context.Context, agentperms.Agent, F, []string, runnerIO) error) subcmd.Runner {
+	return func(ctx context.Context, fv any, args []string) error {
+		a, err := agentperms.New(ctx, name)
+		if err != nil {
+			return err
+		}
+		return run(ctx, a, fv.(F), args, rio)
+	}
+}
+
+// registerAgents registers factories for the permissions agents and session
+// collectors supported by agentmgr. It is called from main, rather than from
+// init functions in the agent packages, so that only the agents listed here
+// are linked into the binary. Agents and collectors are created when a
+// command uses them.
+func registerAgents() {
+	agentperms.Register(claude.AgentName, claude.NewAgent)
+	agentperms.Register(agy.AgentName, agy.NewAgent)
+	agentsessions.Register(claudesessions.AgentName, claudesessions.NewCollector)
+	agentsessions.Register(agysessions.AgentName, agysessions.NewCollector)
 }
 
 func newConfigPrehook(gf *GlobalFlags) subcmd.PreHook {
@@ -428,6 +446,7 @@ func runShow(ctx context.Context, a agentperms.Agent, fv *showFlags, args []stri
 func main() {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cmdutil.HandleSignals(func() { cancel(cmdutil.ErrInterrupt) }, os.Interrupt)
+	registerAgents()
 	err := buildCLI(defaultRunnerIO()).Dispatch(ctx)
 	if context.Cause(ctx) == cmdutil.ErrInterrupt {
 		cmdutil.Exitf("%v", cmdutil.ErrInterrupt)
