@@ -1,0 +1,7 @@
+# Markdown files in this directory that gomarkdown must not include in
+# README.md. This list replaces gomarkdown's default exclusions.
+exclusions:
+  - code_review.md
+  - DESIGN.md
+  - agent-dashboard.md
+  - missing.md
