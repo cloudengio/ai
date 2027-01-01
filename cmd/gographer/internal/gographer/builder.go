@@ -65,7 +65,7 @@ func CleanStaleGoWork(root string, stdout io.Writer) error {
 			if stdout != nil {
 				_, _ = fmt.Fprintf(stdout, "removing stale %s\n", path)
 			}
-			return os.Remove(path)
+			return os.Remove(path) //#nosec G703 -- removing stale go.work.gograph under workspace root
 		}
 		return nil
 	})
@@ -143,24 +143,44 @@ func Build(ctx context.Context, cfg Config, m *Manifest, opts BuildOptions) (Bui
 	}
 
 	selected := FilterRepos(m.Repositories, opts.Patterns)
-	var (
-		dirs    = make([]string, 0, len(selected))
-		byDir   = make(map[string]ManifestRepo, len(selected))
-		summary BuildSummary
-	)
-	for _, r := range selected {
-		dir := filepath.Join(cfg.WorkspaceRoot, filepath.FromSlash(r.Path))
+	dirs, byDir, skipped := selectBuildDirs(cfg.WorkspaceRoot, selected, opts.Stdout)
+	summary := BuildSummary{Skipped: skipped}
+
+	results := runMemberBuilds(ctx, cfg, dirs, byDir, opts)
+	recordBuildResults(results, byDir, opts, &summary)
+	printBuildSummary(opts.Stdout, summary)
+
+	if !opts.NoOverlay {
+		if err := runOverlay(ctx, cfg, opts); err != nil {
+			return summary, err
+		}
+	}
+	if len(summary.Failed) > 0 {
+		return summary, fmt.Errorf("%d member(s) failed to build: %s", len(summary.Failed), strings.Join(summary.Failed, ", "))
+	}
+	return summary, nil
+}
+
+func selectBuildDirs(root string, repos []ManifestRepo, stdout io.Writer) ([]string, map[string]ManifestRepo, int) {
+	dirs := make([]string, 0, len(repos))
+	byDir := make(map[string]ManifestRepo, len(repos))
+	skipped := 0
+	for _, r := range repos {
+		dir := filepath.Join(root, filepath.FromSlash(r.Path))
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			if opts.Stdout != nil {
-				_, _ = fmt.Fprintf(opts.Stdout, "== %s: not present, skipped\n", r.Path)
+			if stdout != nil {
+				_, _ = fmt.Fprintf(stdout, "== %s: not present, skipped\n", r.Path)
 			}
-			summary.Skipped++
+			skipped++
 			continue
 		}
 		dirs = append(dirs, dir)
 		byDir[dir] = r
 	}
+	return dirs, byDir, skipped
+}
 
+func runMemberBuilds(ctx context.Context, cfg Config, dirs []string, byDir map[string]ManifestRepo, opts BuildOptions) cmdrunner.Results {
 	concurrency := opts.Concurrency
 	if concurrency <= 0 {
 		concurrency = cfg.Build.Concurrency
@@ -187,47 +207,43 @@ func Build(ctx context.Context, cfg Config, m *Manifest, opts BuildOptions) (Bui
 		}
 		c.Run(stepCtx, cfg.GographBin, args...)
 	})
+	return chain.Results()
+}
 
-	for _, res := range chain.Results() {
+func recordBuildResults(results cmdrunner.Results, byDir map[string]ManifestRepo, opts BuildOptions, summary *BuildSummary) {
+	for _, res := range results {
 		r := byDir[res.Spec.Dir]
 		summary.Built++
+		combined := string(res.Stdout) + string(res.Stderr)
 		if opts.Stdout != nil && !opts.DryRun {
 			label := r.Path
 			if len(r.ExcludeDirs) > 0 {
 				label += " (excluding " + strings.Join(r.ExcludeDirs, ",") + ")"
 			}
 			_, _ = fmt.Fprintf(opts.Stdout, "== %s\n", label)
-			writeIndented(opts.Stdout, string(res.Stdout)+string(res.Stderr))
+			writeIndented(opts.Stdout, combined)
 		}
 		if res.Err != nil {
 			summary.Failed = append(summary.Failed, r.Path)
 			continue
 		}
-		if strings.Contains(string(res.Stdout)+string(res.Stderr), "precise enrichment failed") {
+		if strings.Contains(combined, "precise enrichment failed") {
 			summary.Fallbacks = append(summary.Fallbacks, r.Path)
 		}
 	}
+}
 
-	if opts.Stdout != nil {
-		_, _ = fmt.Fprintf(opts.Stdout, "\nbuilt %d member(s)\n", summary.Built)
-		if len(summary.Fallbacks) > 0 {
-			_, _ = fmt.Fprintf(opts.Stdout, "precise analysis unavailable (AST only): %s\n", strings.Join(summary.Fallbacks, " "))
-		}
-		if len(summary.Failed) > 0 {
-			_, _ = fmt.Fprintf(opts.Stdout, "failed to build: %s\n", strings.Join(summary.Failed, " "))
-		}
+func printBuildSummary(w io.Writer, summary BuildSummary) {
+	if w == nil {
+		return
 	}
-
-	if !opts.NoOverlay {
-		if err := runOverlay(ctx, cfg, opts); err != nil {
-			return summary, err
-		}
+	_, _ = fmt.Fprintf(w, "\nbuilt %d member(s)\n", summary.Built)
+	if len(summary.Fallbacks) > 0 {
+		_, _ = fmt.Fprintf(w, "precise analysis unavailable (AST only): %s\n", strings.Join(summary.Fallbacks, " "))
 	}
-
 	if len(summary.Failed) > 0 {
-		return summary, fmt.Errorf("%d member(s) failed to build: %s", len(summary.Failed), strings.Join(summary.Failed, ", "))
+		_, _ = fmt.Fprintf(w, "failed to build: %s\n", strings.Join(summary.Failed, " "))
 	}
-	return summary, nil
 }
 
 func runOverlay(ctx context.Context, cfg Config, opts BuildOptions) error {
@@ -263,56 +279,7 @@ func Watch(ctx context.Context, cfg Config, interval time.Duration, refreshManif
 	run := 0
 	runOnce := func() {
 		run++
-		start := time.Now()
-		ctxlog.Info(ctx, "watch run starting", "run", run)
-
-		var m *Manifest
-		var err error
-		if refreshManifest && len(cfg.Groups) > 0 {
-			ctxlog.Info(ctx, "refreshing manifest", "run", run)
-			m, _, err = GenerateAndWriteManifest(cfg, !opts.DryRun)
-			if err != nil {
-				ctxlog.Error(ctx, "manifest refresh failed", "run", run, "error", err)
-				return
-			}
-			ctxlog.Info(ctx, "manifest ready", "run", run, "members", len(m.Repositories))
-		} else {
-			m, err = LoadManifest(cfg.ManifestPath())
-			if err != nil {
-				ctxlog.Error(ctx, "manifest load failed", "run", run, "error", err)
-				return
-			}
-			ctxlog.Info(ctx, "manifest loaded", "run", run, "members", len(m.Repositories))
-		}
-
-		summary, err := Build(ctx, cfg, m, opts)
-		elapsed := time.Since(start).Round(time.Millisecond)
-		nextRun := time.Now().Add(interval)
-		if err != nil && ctx.Err() == nil {
-			ctxlog.Error(ctx, "watch run failed",
-				"run", run,
-				"duration", elapsed,
-				"error", err,
-				"built", summary.Built,
-				"skipped", summary.Skipped,
-				"fallbacks", len(summary.Fallbacks),
-				"failed", len(summary.Failed),
-				"next_run", nextRun.Format(time.TimeOnly),
-			)
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		ctxlog.Info(ctx, "watch run finished",
-			"run", run,
-			"duration", elapsed,
-			"built", summary.Built,
-			"skipped", summary.Skipped,
-			"fallbacks", len(summary.Fallbacks),
-			"failed", len(summary.Failed),
-			"next_run", nextRun.Format(time.TimeOnly),
-		)
+		runWatchIteration(ctx, cfg, run, interval, refreshManifest, opts)
 	}
 
 	runOnce()
@@ -327,6 +294,65 @@ func Watch(ctx context.Context, cfg Config, interval time.Duration, refreshManif
 			runOnce()
 		}
 	}
+}
+
+func runWatchIteration(ctx context.Context, cfg Config, run int, interval time.Duration, refreshManifest bool, opts BuildOptions) {
+	start := time.Now()
+	ctxlog.Info(ctx, "watch run starting", "run", run)
+
+	m, err := loadWatchManifest(ctx, cfg, run, refreshManifest, opts.DryRun)
+	if err != nil {
+		return
+	}
+
+	summary, err := Build(ctx, cfg, m, opts)
+	if ctx.Err() != nil {
+		return
+	}
+	elapsed := time.Since(start).Round(time.Millisecond)
+	nextRun := time.Now().Add(interval).Format(time.TimeOnly)
+	if err != nil {
+		ctxlog.Error(ctx, "watch run failed",
+			"run", run,
+			"duration", elapsed,
+			"error", err,
+			"built", summary.Built,
+			"skipped", summary.Skipped,
+			"fallbacks", len(summary.Fallbacks),
+			"failed", len(summary.Failed),
+			"next_run", nextRun,
+		)
+		return
+	}
+	ctxlog.Info(ctx, "watch run finished",
+		"run", run,
+		"duration", elapsed,
+		"built", summary.Built,
+		"skipped", summary.Skipped,
+		"fallbacks", len(summary.Fallbacks),
+		"failed", len(summary.Failed),
+		"next_run", nextRun,
+	)
+}
+
+func loadWatchManifest(ctx context.Context, cfg Config, run int, refreshManifest, dryRun bool) (*Manifest, error) {
+	if refreshManifest && len(cfg.Groups) > 0 {
+		ctxlog.Info(ctx, "refreshing manifest", "run", run)
+		m, _, err := GenerateAndWriteManifest(cfg, !dryRun)
+		if err != nil {
+			ctxlog.Error(ctx, "manifest refresh failed", "run", run, "error", err)
+			return nil, err
+		}
+		ctxlog.Info(ctx, "manifest ready", "run", run, "members", len(m.Repositories))
+		return m, nil
+	}
+	m, err := LoadManifest(cfg.ManifestPath())
+	if err != nil {
+		ctxlog.Error(ctx, "manifest load failed", "run", run, "error", err)
+		return nil, err
+	}
+	ctxlog.Info(ctx, "manifest loaded", "run", run, "members", len(m.Repositories))
+	return m, nil
 }
 
 func writeIndented(w io.Writer, s string) {

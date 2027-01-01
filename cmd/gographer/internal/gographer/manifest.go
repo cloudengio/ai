@@ -22,11 +22,11 @@ const ManifestSchemaVersion = "gograph.workspace-manifest.v1"
 
 // Manifest represents a .gograph-workspace.yml file.
 type Manifest struct {
-	SchemaVersion string           `yaml:"schema_version"`
-	Name          string           `yaml:"name"`
-	DefaultScope  string           `yaml:"default_scope"`
-	Repositories  []ManifestRepo   `yaml:"repositories"`
-	Scopes        []ManifestScope  `yaml:"scopes,omitempty"`
+	SchemaVersion string          `yaml:"schema_version"`
+	Name          string          `yaml:"name"`
+	DefaultScope  string          `yaml:"default_scope"`
+	Repositories  []ManifestRepo  `yaml:"repositories"`
+	Scopes        []ManifestScope `yaml:"scopes,omitempty"`
 }
 
 // ManifestRepo describes a single Go module member in a gograph workspace.
@@ -52,6 +52,25 @@ func GenerateManifest(cfg Config) (*Manifest, error) {
 	astSet := toSet(cfg.ASTOnly)
 	skipSet := toSet(cfg.Skip)
 
+	repoModules, allRepos, err := discoverGroupModules(cfg, astSet, skipSet)
+	if err != nil {
+		return nil, err
+	}
+	scopes, err := buildScopes(cfg, repoModules, astSet, skipSet)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Manifest{
+		SchemaVersion: ManifestSchemaVersion,
+		Name:          cfg.WorkspaceName,
+		DefaultScope:  cfg.DefaultScope,
+		Repositories:  allRepos,
+		Scopes:        scopes,
+	}, nil
+}
+
+func discoverGroupModules(cfg Config, astSet, skipSet map[string]bool) (map[string][]ManifestRepo, []ManifestRepo, error) {
 	groupNames := slices.Sorted(maps.Keys(cfg.Groups))
 	repoModules := make(map[string][]ManifestRepo)
 	var allRepos []ManifestRepo
@@ -63,65 +82,61 @@ func GenerateManifest(cfg Config) (*Manifest, error) {
 			}
 			mods, err := discoverRepoModules(cfg.WorkspaceRoot, repo, astSet, skipSet, cfg.ExcludeDirs)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			repoModules[repo] = mods
 			allRepos = append(allRepos, mods...)
 		}
 	}
+	return repoModules, allRepos, nil
+}
 
+func buildScopes(cfg Config, repoModules map[string][]ManifestRepo, astSet, skipSet map[string]bool) ([]ManifestScope, error) {
 	scopeNames := slices.Sorted(maps.Keys(cfg.Scopes))
 	scopes := make([]ManifestScope, 0, len(scopeNames))
 	for _, sname := range scopeNames {
-		sc := cfg.Scopes[sname]
-		var ids []string
-		seenID := make(map[string]bool)
-		addRepo := func(repo string) error {
-			mods, ok := repoModules[repo]
-			if !ok {
-				var err error
-				mods, err = discoverRepoModules(cfg.WorkspaceRoot, repo, astSet, skipSet, cfg.ExcludeDirs)
-				if err != nil {
-					return err
-				}
-				repoModules[repo] = mods
-			}
-			for _, m := range mods {
-				if !seenID[m.ID] {
-					seenID[m.ID] = true
-					ids = append(ids, m.ID)
-				}
-			}
-			return nil
+		ms, err := buildScope(cfg, sname, cfg.Scopes[sname], repoModules, astSet, skipSet)
+		if err != nil {
+			return nil, err
 		}
-		for _, g := range sc.Groups {
-			repos, ok := cfg.Groups[g]
-			if !ok {
-				return nil, fmt.Errorf("scope %q references unknown group %q", sname, g)
-			}
-			for _, repo := range repos {
-				if err := addRepo(repo); err != nil {
-					return nil, err
-				}
-			}
-		}
-		for _, repo := range sc.Repos {
-			if err := addRepo(repo); err != nil {
-				return nil, err
-			}
-		}
-		scopes = append(scopes, ManifestScope{
-			ID:           sname,
-			Repositories: ids,
-		})
+		scopes = append(scopes, ms)
 	}
+	return scopes, nil
+}
 
-	return &Manifest{
-		SchemaVersion: ManifestSchemaVersion,
-		Name:          cfg.WorkspaceName,
-		DefaultScope:  cfg.DefaultScope,
-		Repositories:  allRepos,
-		Scopes:        scopes,
+func buildScope(cfg Config, sname string, sc ScopeConfig, repoModules map[string][]ManifestRepo, astSet, skipSet map[string]bool) (ManifestScope, error) {
+	var repos []string
+	for _, g := range sc.Groups {
+		groupRepos, ok := cfg.Groups[g]
+		if !ok {
+			return ManifestScope{}, fmt.Errorf("scope %q references unknown group %q", sname, g)
+		}
+		repos = append(repos, groupRepos...)
+	}
+	repos = append(repos, sc.Repos...)
+
+	var ids []string
+	seenID := make(map[string]bool)
+	for _, repo := range repos {
+		mods, ok := repoModules[repo]
+		if !ok {
+			var err error
+			mods, err = discoverRepoModules(cfg.WorkspaceRoot, repo, astSet, skipSet, cfg.ExcludeDirs)
+			if err != nil {
+				return ManifestScope{}, err
+			}
+			repoModules[repo] = mods
+		}
+		for _, m := range mods {
+			if !seenID[m.ID] {
+				seenID[m.ID] = true
+				ids = append(ids, m.ID)
+			}
+		}
+	}
+	return ManifestScope{
+		ID:           sname,
+		Repositories: ids,
 	}, nil
 }
 
@@ -135,33 +150,12 @@ func discoverRepoModules(root, repo string, astSet, skipSet map[string]bool, exc
 		return nil, fmt.Errorf("repository %s: not a directory", repo)
 	}
 
-	var modDirs []string
-	err = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if name != "." && (strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() == "go.mod" {
-			rel, err := filepath.Rel(repoRoot, filepath.Dir(path))
-			if err != nil {
-				return err
-			}
-			modDirs = append(modDirs, filepath.ToSlash(rel))
-		}
-		return nil
-	})
+	modDirs, err := findModuleDirs(repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("scanning %s: %w", repo, err)
 	}
-	slices.Sort(modDirs)
 
-	var out []ManifestRepo
+	out := make([]ManifestRepo, 0, len(modDirs))
 	for _, dir := range modDirs {
 		memberPath := repo
 		if dir != "." {
@@ -182,6 +176,39 @@ func discoverRepoModules(root, repo string, astSet, skipSet map[string]bool, exc
 		})
 	}
 	return out, nil
+}
+
+func findModuleDirs(repoRoot string) ([]string, error) {
+	var modDirs []string
+	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if shouldSkipWalkDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() != "go.mod" {
+			return nil
+		}
+		rel, err := filepath.Rel(repoRoot, filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		modDirs = append(modDirs, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(modDirs)
+	return modDirs, nil
+}
+
+func shouldSkipWalkDir(name string) bool {
+	return name != "." && (strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor")
 }
 
 func memberID(repo, dir string) string {

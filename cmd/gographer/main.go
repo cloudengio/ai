@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -54,6 +55,7 @@ func defaultRunnerIO() runnerIO {
 	return runnerIO{stdout: os.Stdout, stderr: os.Stderr}
 }
 
+// GlobalFlags defines global flags shared across all gographer subcommands.
 type GlobalFlags struct {
 	Config cmdconfig.FilesFlag `subcmd:"config,'config.yaml','YAML configuration file, searched in current directory, ~/Library/Application Support/gographer on macOS and ~/.config/gographer'"`
 }
@@ -68,6 +70,7 @@ type manifestShowFlags struct {
 	Root string `subcmd:"root,,override workspace_root from config"`
 }
 
+// BuildFlags defines flags for the build and watch subcommands.
 type BuildFlags struct {
 	Root            string        `subcmd:"root,,override workspace_root from config"`
 	Concurrency     int           `subcmd:"concurrency,0,override build.concurrency from config"`
@@ -283,7 +286,7 @@ func main() {
 	ctx = ctxlog.WithLogger(ctx, slog.New(slog.NewTextHandler(rio.stderr, nil)))
 	cmdutil.HandleSignals(func() { cancel(cmdutil.ErrInterrupt) }, os.Interrupt)
 	err := buildCLI(rio).Dispatch(ctx)
-	if context.Cause(ctx) == cmdutil.ErrInterrupt {
+	if errors.Is(context.Cause(ctx), cmdutil.ErrInterrupt) {
 		cmdutil.Exitf("%v", cmdutil.ErrInterrupt)
 		return
 	}

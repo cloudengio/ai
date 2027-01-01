@@ -86,7 +86,7 @@ func execGograph(opts MCPOptions, args ...string) error {
 	}
 	argv := append([]string{opts.GographBin}, args...)
 	env := cmdrunner.AppendToOSEnv("GOWORK=off")
-	return execFn(binPath, argv, env) //#nosec G204 -- invoking configured gograph binary
+	return execFn(binPath, argv, env) //#nosec G204,G702 -- invoking configured gograph binary
 }
 
 func gitTopLevel(ctx context.Context, wd string) string {
