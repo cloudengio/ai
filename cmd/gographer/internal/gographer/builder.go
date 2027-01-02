@@ -42,30 +42,35 @@ type BuildSummary struct {
 }
 
 // CleanStaleGoWork removes leftover go.work.gograph files up to maxDepth 3 under root.
-func CleanStaleGoWork(root string, stdout io.Writer) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+func CleanStaleGoWork(root string, stdout io.Writer) (retErr error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := r.Close(); cerr != nil && retErr == nil {
+			retErr = cerr
+		}
+	}()
+	return fs.WalkDir(r.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
 		depth := 0
 		if rel != "." {
-			depth = strings.Count(filepath.ToSlash(rel), "/") + 1
+			depth = strings.Count(rel, "/") + 1
 		}
 		if d.IsDir() {
 			if depth > 3 || (d.Name() != "." && strings.HasPrefix(d.Name(), ".")) {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if d.Name() == "go.work.gograph" {
 			if stdout != nil {
-				_, _ = fmt.Fprintf(stdout, "removing stale %s\n", path)
+				_, _ = fmt.Fprintf(stdout, "removing stale %s\n", filepath.Join(root, filepath.FromSlash(rel)))
 			}
-			return os.Remove(path) //#nosec G703 -- removing stale go.work.gograph under workspace root
+			return r.Remove(filepath.FromSlash(rel))
 		}
 		return nil
 	})
